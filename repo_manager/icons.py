@@ -7,8 +7,18 @@ from pathlib import Path
 from types import MappingProxyType
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPalette, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QGuiApplication,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPen,
+    QPixmap,
+)
 
+from .model import Winner
 from .server import Host, Seen
 from .theme import FONT, canvas
 
@@ -78,6 +88,41 @@ def seen_icon(who: Seen | None, size: int, color: QColor) -> QPixmap:
         painter.drawArc(_box(side, 0.31, 0.12, 0.38, 0.46), 0, 180 * 16)
         painter.setBrush(color)
         painter.drawRoundedRect(_box(side, 0.2, 0.47, 0.6, 0.41), side * 0.08, side * 0.08)
+    painter.end()
+    return picture
+
+
+def winner_icon(winner: Winner, size: int, color: QColor) -> QPixmap:
+    """Return a computer when local files win conflicts, or a cloud when the remote's do.
+
+    Args:
+        winner: The side whose files are kept.
+        size: The width and height before screen scaling.
+        color: What to draw it in.
+    """
+    picture, side = canvas(size, _scale()), float(size)
+    painter = _start(picture, color, side)
+    if winner is Winner.LOCAL:
+        painter.drawRoundedRect(_box(side, 0.08, 0.14, 0.84, 0.54), side * 0.08, side * 0.08)
+        painter.drawLine(QPointF(0.5 * side, 0.68 * side), QPointF(0.5 * side, 0.88 * side))
+        painter.drawLine(QPointF(0.3 * side, 0.88 * side), QPointF(0.7 * side, 0.88 * side))
+    else:
+        parts = (
+            _box(side, 0.07, 0.42, 0.38, 0.38),
+            _box(side, 0.24, 0.18, 0.46, 0.46),
+            _box(side, 0.55, 0.4, 0.4, 0.4),
+            _box(side, 0.26, 0.5, 0.49, 0.3),
+        )
+        cloud = QPainterPath()
+        for number, part in enumerate(parts):
+            piece = QPainterPath()
+            # The last part is the flat bottom that joins the round ones.
+            if number == len(parts) - 1:
+                piece.addRect(part)
+            else:
+                piece.addEllipse(part)
+            cloud = cloud.united(piece)
+        painter.drawPath(cloud.simplified())
     painter.end()
     return picture
 

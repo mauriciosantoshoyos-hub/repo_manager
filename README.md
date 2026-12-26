@@ -57,6 +57,9 @@ ones are left out of Sync. Point at an icon to see which remote it is. "Public" 
 lets anyone read the repo without logging in. The app asks each server that, and never sends your
 login.
 
+On a collapsed repo, the icon before the status says whose files win a conflict: a computer for
+Local, a cloud for Remote.
+
 Each remote shows its kind of server: GH GitHub, GT Gitea, FJ Forgejo, GL GitLab, BB Bitbucket, or
 a plain server or folder. To use pictures of your own, save them in
 `~/.config/repo-manager/icons/` as `github.png`, `gitea.png` and so on.

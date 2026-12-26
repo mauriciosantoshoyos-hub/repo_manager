@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from .controls import AddNode, Choice, Fold, LongText, Text, Tick, Title, joined
-from .icons import folder_icon, host_icon, seen_icon
+from .icons import folder_icon, host_icon, seen_icon, winner_icon
 from .model import GitFail, Light, RemoteState, RepoState, Winner
 from .prefs import RepoPrefs, priority_letter
 from .read import remote_problem
@@ -145,7 +145,8 @@ class Section(QFrame):
         self._include.setAccessibleName(f"Include {name} in Sync")
         self._fold = Fold()
         self._fold.setAccessibleName(f"Collapse {name}")
-        self._lamp, self._status, self._brief = QLabel(), Text("Reading…"), Text()
+        self._lamp, self._status = QLabel(), Text("Reading…")
+        self._winner_mark, self._brief = QLabel(), Text()
         self._title = Title(name)
         self._branch = Choice()
         self._branch.setAccessibleName("Branch to sync")
@@ -184,6 +185,7 @@ class Section(QFrame):
         head.addSpacing(8)
         head.addWidget(self._conflict)
         head.addWidget(self._winner_switch)
+        head.addWidget(self._winner_mark)
         head.addWidget(self._brief)
         head.addSpacing(4)
         head.addWidget(self._sync)
@@ -228,6 +230,7 @@ class Section(QFrame):
         self._title.set_dim(not prefs.included)
         self._local.setChecked(prefs.winner is Winner.LOCAL)
         self._remote.setChecked(prefs.winner is Winner.REMOTE)
+        self._show_winner(prefs.winner)
         self._ready = isinstance(state, RepoState)
         if isinstance(state, RepoState):
             self._show_light(*repo_light(state, prefs.ticked))
@@ -259,6 +262,7 @@ class Section(QFrame):
         self._branch.setVisible(not collapsed and self._branch.count() > 0)
         self._result.setVisible(not collapsed and bool(self._result.text()))
         self._brief.setVisible(collapsed)
+        self._winner_mark.setVisible(collapsed)
 
     def lock(self, locked: bool, can_sync: bool) -> None:
         """Stop or allow changes, keeping everything readable meanwhile.
@@ -309,6 +313,14 @@ class Section(QFrame):
         # The server pictures below share this column and are a little wider than one icon.
         self._grid.setColumnMinimumWidth(3, max(width, self._badge_size()) if remotes else 0)
 
+    def brief_width(self) -> int:
+        """Return how wide the status is when it shows on the title line."""
+        return QFontMetrics(QApplication.font()).horizontalAdvance(self._brief.text()) + 2
+
+    def reserve_brief(self, width: int) -> None:
+        """Keep this much room for that status, so it lines up across repos."""
+        self._brief.setMinimumWidth(width)
+
     def _badge_size(self) -> int:
         return self._stop_size() + 2
 
@@ -327,6 +339,14 @@ class Section(QFrame):
         self._lamp.setToolTip(tip(words))
         self._status.setText(words)
         self._brief.setText(words)
+
+    def _show_winner(self, winner: Winner) -> None:
+        """Show which side wins conflicts, for when the Local/Remote switch is hidden."""
+        color = self.palette().color(QPalette.ColorRole.WindowText)
+        words = f"On conflict keep {winner.value} files"
+        self._winner_mark.setPixmap(winner_icon(winner, self._badge_size(), color))
+        self._winner_mark.setToolTip(words)
+        self._winner_mark.setAccessibleName(words)
 
     def _show_marks(
         self, remotes: tuple[RemoteState, ...], prefs: RepoPrefs, servers: Mapping[str, Server]

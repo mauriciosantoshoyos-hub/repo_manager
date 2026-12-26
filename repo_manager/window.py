@@ -624,11 +624,13 @@ class Window(QWidget):
         self._line_up()
 
     def _line_up(self) -> None:
-        """Give every repo room for as many remote icons as the one with the most."""
+        """Give every repo the room that the one with the most icons or the longest status needs."""
         read = (state for state in self._states.values() if isinstance(state, RepoState))
         most = max((len(state.remotes) for state in read), default=0)
+        widest = max((section.brief_width() for section in self._sections.values()), default=0)
         for section in self._sections.values():
             section.reserve(most)
+            section.reserve_brief(widest)
 
     # The user's choices
 

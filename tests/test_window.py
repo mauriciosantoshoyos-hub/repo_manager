@@ -349,3 +349,22 @@ def test_names_line_up_with_one_remote_each(qtbot: QtBot, window: Window, tmp_pa
     qtbot.wait(100)
     assert edges == [window._sections[path]._title.x() for path in (one, none)]
     assert len(set(edges)) == 1
+
+
+def test_collapsed_repo_shows_who_wins_conflicts(
+    qtbot: QtBot, window: Window, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    one, two = (with_remotes(home / name, ("origin",), {"f": "0\n"}) for name in ("a", "b"))
+    (two / "new").write_text("x")
+    opened(qtbot, window, home)
+    first, second = window._sections[one], window._sections[two]
+    assert not first._winner_mark.isVisible()
+    window._fold_all(True)
+    first.winner.emit(Winner.REMOTE)
+    qtbot.wait(100)
+    assert first._winner_mark.accessibleName() == "On conflict keep remote files"
+    assert second._winner_mark.accessibleName() == "On conflict keep local files"
+    assert first._winner_mark.isVisible()
+    assert first._brief.text() != second._brief.text()
+    assert first._winner_mark.x() == second._winner_mark.x() < first._brief.x()
