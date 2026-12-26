@@ -90,3 +90,7 @@ The text is set in Figtree, included under the SIL Open Font License
 pip install -e '.[dev]'
 QT_QPA_PLATFORM=offscreen pytest && mypy && ruff check .
 ```
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE). The Figtree font keeps its own license (`repo_manager/fonts/OFL.txt`).

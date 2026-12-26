@@ -48,5 +48,4 @@
   (synopsis "See and sync every git repo in a folder")
   (description "Repo Manager finds the git repos in a folder, shows the state of each
 one and its remotes with colored lights, and pulls, merges and pushes them together.")
-  ;; No license chosen yet by the repository owner; change when one is.
-  (license license:expat))
+  (license license:gpl3+))
