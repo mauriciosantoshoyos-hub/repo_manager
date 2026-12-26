@@ -50,7 +50,7 @@ from .prefs import (
 )
 from .read import add_remote, edit_remote, fetch_all, read_repo
 from .scan import find_repos
-from .section import RemoteDialog, Section
+from .section import RemoteDialog, Section, slot_widths
 from .server import Server
 from .status import count, repo_light
 from .sync import sync_repo
@@ -262,7 +262,6 @@ class Window(QWidget):
         column.addStretch(1)
         scroll = QScrollArea(widgetResizable=True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(inside)
         return scroll
 
@@ -624,12 +623,11 @@ class Window(QWidget):
         self._line_up()
 
     def _line_up(self) -> None:
-        """Give every repo the room that the one with the most icons or the longest status needs."""
-        read = (state for state in self._states.values() if isinstance(state, RepoState))
-        most = max((len(state.remotes) for state in read), default=0)
+        """Give every repo the room that the longest remote names and status need."""
+        slots = slot_widths(section.name_widths() for section in self._sections.values())
         widest = max((section.brief_width() for section in self._sections.values()), default=0)
         for section in self._sections.values():
-            section.reserve(most)
+            section.reserve(slots)
             section.reserve_brief(widest)
 
     # The user's choices

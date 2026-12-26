@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from itertools import zip_longest
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
@@ -100,7 +101,18 @@ class RemoteDialog(QDialog):
         self._problem.setText(problem if started else "")
 
 
-_MARK_GAP = 5
+_ROW_GAP = 9
+# Between a picture and its name, and between one remote and the next, in the title line.
+_NAME_GAP, _MARK_GAP = 4, 14
+
+
+def slot_widths(rows: Iterable[Sequence[int]]) -> tuple[int, ...]:
+    """Return the width each place needs so that names line up down the page.
+
+    Args:
+        rows: For each repo, the widths of its remotes' names, priority A first.
+    """
+    return tuple(max(widths) for widths in zip_longest(*rows, fillvalue=0))
 
 
 class Section(QFrame):
@@ -133,10 +145,13 @@ class Section(QFrame):
         super().__init__()
         self.setObjectName("repo")
         self._icons = icons
-        self._marks: tuple[QLabel, ...] = ()
+        self._marks: tuple[QWidget, ...] = ()
+        self._names: tuple[Text, ...] = ()
+        self._slots: tuple[int, ...] = ()
         self._marks_row = QHBoxLayout()
-        self._marks_row.setSpacing(_MARK_GAP)
-        self._mark_room = 0
+        self._marks_row.setSpacing(0)
+        # Takes up any spare room, so the remotes sit side by side on the left.
+        self._marks_row.addStretch(1)
         self._stops: tuple[tuple[QLabel, bool], ...] = ()
         self._cells: tuple[QWidget, ...] = ()
         self._locked, self._can_sync, self._ready = False, False, False
@@ -197,7 +212,7 @@ class Section(QFrame):
         grid.addWidget(self._fold, 0, 0)
         grid.addWidget(self._include, 0, 1)
         grid.addWidget(self._lamp, 0, 2, left)
-        grid.addLayout(self._marks_row, 0, 3, left)
+        grid.addLayout(self._marks_row, 0, 3)
         grid.addLayout(head, 0, 4, 1, 5)
         grid.addLayout(under, 1, 4, 1, 5)
         grid.addWidget(self._add, self._ADD, 2, 1, 4, left)
@@ -295,23 +310,32 @@ class Section(QFrame):
         self._add.set_shape(stop, self._indent())
         self._grid.setColumnMinimumWidth(2, self._indent() + stop)
         self._lamp.setFixedSize(big, big)
-        self.reserve(self._mark_room)
+        self.reserve(self._slots)
         # The same widths in every section keep the columns lined up down the page.
         metrics = QFontMetrics(font)
-        self._grid.setColumnMinimumWidth(4, metrics.averageCharWidth() * 13)
         self._grid.setColumnMinimumWidth(6, metrics.horizontalAdvance("Doesn't have this branch"))
         self._grid.setColumnMinimumWidth(8, metrics.horizontalAdvance("Priority B") + 36)
 
-    def reserve(self, remotes: int) -> None:
-        """Keep room for this many remote icons, so names line up across repos.
+    def name_widths(self) -> tuple[int, ...]:
+        """Return how wide each remote's name is in the title line, priority A first."""
+        metrics = QFontMetrics(QApplication.font())
+        return tuple(metrics.horizontalAdvance(name.text()) + 2 for name in self._names)
+
+    def reserve(self, slots: tuple[int, ...]) -> None:
+        """Keep the same room for remotes as every other repo, so everything lines up.
 
         Args:
-            remotes: The most remotes that any repo on screen has.
+            slots: The widest name on screen in each place, priority A first.
         """
-        self._mark_room = remotes
-        width = remotes * (self._stop_size() + _MARK_GAP) - _MARK_GAP
-        # The server pictures below share this column and are a little wider than one icon.
-        self._grid.setColumnMinimumWidth(3, max(width, self._badge_size()) if remotes else 0)
+        self._slots = slots
+        for name, width in zip(self._names, slots, strict=False):
+            name.setFixedWidth(width)
+        places = sum(self._stop_size() + _NAME_GAP + width for width in slots)
+        # One gap after the last remote too, so it doesn't crowd the repo's name.
+        title_line = places + _MARK_GAP * len(slots)
+        # The rows below share this column; they hold one server picture and one name.
+        row = self._badge_size() + _ROW_GAP + max(slots, default=0)
+        self._grid.setColumnMinimumWidth(3, max(title_line, row) if slots else 0)
 
     def brief_width(self) -> int:
         """Return how much room the title line's status needs, now or after a usual change."""
@@ -360,27 +384,41 @@ class Section(QFrame):
             old.hide()
             old.deleteLater()
         by_name = {remote.name: remote for remote in remotes}
+        shown = tuple(by_name[name] for name in prefs.order if name in by_name)
+        self._names = tuple(self._short_name(r.name, r.name in prefs.ticked) for r in shown)
         self._marks = tuple(
-            self._mark(by_name[name], name in prefs.ticked, servers)
-            for name in prefs.order
-            if name in by_name
+            self._mark(remote, remote.name in prefs.ticked, servers, name)
+            for remote, name in zip(shown, self._names, strict=True)
         )
-        for mark in self._marks:
-            self._marks_row.addWidget(mark)
+        for place, mark in enumerate(self._marks):
+            mark.setContentsMargins(_MARK_GAP if place else 0, 0, 0, 0)
+            self._marks_row.insertWidget(place, mark)
             mark.show()
 
-    def _mark(self, remote: RemoteState, on: bool, servers: Mapping[str, Server]) -> QLabel:
-        """Return a remote's icon: who can read it, dimmed when Sync leaves it out."""
+    def _short_name(self, name: str, on: bool) -> Text:
+        """Return a remote's name for the title line, cut short when it is very long."""
+        metrics = QFontMetrics(QApplication.font())
+        room = metrics.averageCharWidth() * 16
+        return Text(metrics.elidedText(name, Qt.TextElideMode.ElideRight, room), dim=not on)
+
+    def _mark(
+        self, remote: RemoteState, on: bool, servers: Mapping[str, Server], name: Text
+    ) -> QWidget:
+        """Return a remote's icon and name for the title line.
+
+        The icon says who can read it. Both are dimmed when Sync leaves the remote out.
+        """
         host, who = self._host(remote, servers), seen(remote, servers)
         role = QPalette.ColorRole.WindowText if on else QPalette.ColorRole.PlaceholderText
         color, size = self.palette().color(role), self._stop_size()
-        mark = QLabel()
-        mark.setPixmap(
+        icon = QLabel()
+        icon.setPixmap(
             folder_icon(size, color) if host is Host.FOLDER else seen_icon(who, size, color)
         )
         known = who.value if who else "can't tell if it's public"
         words = host.value if host is Host.FOLDER else f"{host.value}, {known}"
         left_out = "" if on else " (not in Sync)"
+        mark = _side_by_side(icon, name, _NAME_GAP)
         mark.setToolTip(tip(f"{remote.name}: {words}{left_out}"))
         mark.setAccessibleName(f"{remote.name}: {words}{left_out}")
         return mark
@@ -435,12 +473,12 @@ class Section(QFrame):
         edit.setToolTip("Change this remote's name or address")
         edit.setAccessibleName(f"Edit {name}")
         edit.clicked.connect(lambda: self.edit_clicked.emit(name))
-        title = Text(name, dim=not on, selectable=True)
-        badge = self._badge(remote, servers)
-        cells = (tick, picture, badge, title, address, status, edit)
+        title = LongText(name, dim=not on)
+        named = _side_by_side(self._badge(remote, servers), title, _ROW_GAP)
+        cells = (tick, picture, named, address, status, edit)
         row = self._FIRST_REMOTE + place
-        for column, cell in enumerate(cells, start=1):
-            self._grid.addWidget(cell, row, column)
+        for column, cell in zip((1, 2, 3, 4, 6, 7), cells, strict=True):
+            self._grid.addWidget(cell, row, column, 1, 2 if cell is address else 1)
         self._cells = (*self._cells, *cells)
         self._stops = (*self._stops, (picture, on))
         if len(prefs.order) > 1:
@@ -490,6 +528,17 @@ class Section(QFrame):
             pen = QPen(color, 2, Qt.PenStyle.SolidLine if on else Qt.PenStyle.DotLine)
             painter.setPen(pen)
             painter.drawPath(_branch_line(start, end - QPointF(1, 0)))
+
+
+def _side_by_side(picture: QLabel, name: Text, gap: int) -> QWidget:
+    """Return a picture and a name as one widget; the name takes the room that is left."""
+    whole = QWidget()
+    row = QHBoxLayout(whole)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(gap)
+    row.addWidget(picture)
+    row.addWidget(name, 1)
+    return whole
 
 
 def _branch_line(start: QPointF, end: QPointF) -> QPainterPath:

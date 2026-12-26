@@ -51,7 +51,7 @@ doesn't undo what was already pushed.
 
 ## The small icons
 
-Before a repo's name there is one icon per remote, priority A first: a globe for public, a padlock
+Before a repo's name is each of its remotes, priority A first, with an icon: a globe for public, a padlock
 for private, a folder for one on this computer, and a question mark when the app can't tell. Faded
 ones are left out of Sync. Point at an icon to see which remote it is. "Public" means the server
 lets anyone read the repo without logging in. The app asks each server that, and never sends your

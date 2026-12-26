@@ -227,20 +227,21 @@ def test_collapse(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
     qtbot.mouseClick(window._sections[one]._title, Qt.MouseButton.LeftButton)  # type: ignore[no-untyped-call]  # pytest-qt
     qtbot.wait(50)
     assert window._sections[one].height() < tall / 2
-    assert words_in(window, one) - {"", "a/work"} == {"work", "Up to date"}
-    assert "origin" in words_in(window, two)
+    address = str(home / "a/origin.git")
+    assert words_in(window, one) - {"", "a/work"} == {"work", "origin", "Up to date"}
+    assert str(home / "b/origin.git") in words_in(window, two)
     window.reread_all()
     (one / "f").write_text("edit")
     window.reread_all()
     qtbot.waitUntil(lambda: "1 unsaved or untracked file" in words_in(window, one))
-    assert "origin" not in words_in(window, one)
+    assert address not in words_in(window, one)
     click(qtbot, window, "Collapse all")
     qtbot.wait(400)
     saved = load_settings(tmp_path / "cfg/settings.json", datetime.now())
     assert all(saved.repos[str(path)].collapsed for path in (one, two))
     click(qtbot, window, "Expand all")
     qtbot.wait(50)
-    assert "origin" in words_in(window, one) and window._sections[one].height() == tall
+    assert address in words_in(window, one) and window._sections[one].height() == tall
 
 
 def test_check_overtaken_by_a_quick_read_still_shows(
@@ -398,3 +399,33 @@ def test_statuses_stay_lined_up_through_a_sync(
     window._line_up()
     qtbot.wait(100)
     assert edges() == usual
+
+
+def test_remote_names_line_up_in_the_title_line(
+    qtbot: QtBot, window: Window, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    long = "a-remote-with-a-really-long-name"
+    names = {"a": ("origin", "lab"), "b": ("origin", "github", "nas"), "c": ("x",), "d": (long,)}
+    repos = {key: with_remotes(home / key, value, {"f": "0\n"}) for key, value in names.items()}
+    opened(qtbot, window, home)
+    window._fold_all(True)
+    qtbot.wait(100)
+
+    def places(key: str) -> list[tuple[int, int]]:
+        section = window._sections[repos[key]]
+        parts = zip(section._marks, section._names, strict=True)
+        return [(mark.x(), mark.x() + name.x()) for mark, name in parts]
+
+    shown = [name.text() for name in window._sections[repos["b"]]._names]
+    assert shown == ["origin", "github", "nas"]
+    assert places("a") == places("b")[:2] and places("c") == places("d") == places("b")[:1]
+    assert len({window._sections[path]._title.x() for path in repos.values()}) == 1
+    assert window._sections[repos["d"]]._names[0].text().endswith("…")
+    # Names follow the text size, and stay lined up in a window too narrow for everything.
+    for _ in range(4):
+        window._change_font(1)
+    window.resize(window.minimumSizeHint())
+    qtbot.wait(100)
+    assert places("a") == places("b")[:2]
+    assert len({window._sections[path]._title.x() for path in repos.values()}) == 1
