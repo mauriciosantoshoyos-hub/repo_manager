@@ -1,0 +1,226 @@
+"""Syncing one repo.
+
+Merges are worked out inside git's own storage, away from the user's files. The branch only
+moves once every merge has worked, so a failed sync leaves the repo exactly as it was.
+"""
+
+from __future__ import annotations
+
+import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from .git import NETWORK_TIMEOUT, Git, failure
+from .merge import index_info, parse_ls_tree, parse_merge_tree, pull_order, settle
+from .model import Contact, GitFail, Outcome, Overridden, RepoState, SyncReport, Winner
+from .read import fetch
+from .status import count
+
+BACKUP_PREFIX = "refs/repo-manager/backup/"
+
+
+@dataclass(frozen=True, slots=True)
+class Merged:
+    """The branch's tip after merging, with what happened on the way."""
+
+    tip: str
+    lines: tuple[str, ...]
+    overridden: tuple[Overridden, ...]
+
+
+def _tip(git: Git, repo: Path, ref: str) -> str:
+    """Return the commit a ref points at, or an empty string when there is no such ref."""
+    return git(repo, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"]).out.strip()
+
+
+def _contains(git: Git, repo: Path, newer: str, older: str) -> bool:
+    """Return whether the newer commit already includes the older one."""
+    return git(repo, ["merge-base", "--is-ancestor", older, newer]).code == 0
+
+
+def _tree_with_fixes(git: Git, repo: Path, tree: str, fixes: str) -> str | GitFail:
+    """Return a new tree: the given one with "update-index --index-info" text applied."""
+    with tempfile.TemporaryDirectory(prefix="repo-manager-") as scratch:
+        # A private index keeps the user's own staged files out of this.
+        env = {"GIT_INDEX_FILE": str(Path(scratch) / "index")}
+        for args, text in (
+            (["read-tree", tree], ""),
+            (["update-index", "-z", "--index-info"], fixes),
+        ):
+            step = git(repo, args, stdin=text, env=env)
+            if step.code != 0:
+                return failure("merge", step)
+        written = git(repo, ["write-tree"], env=env)
+    return failure("merge", written) if written.code != 0 else written.out.strip()
+
+
+def _merge_trees(
+    git: Git, repo: Path, ours: str, theirs: str, remote: str, winner: Winner
+) -> tuple[str, tuple[Overridden, ...]] | GitFail:
+    """Return the merged tree and the files whose losing version was dropped."""
+    # Guessing that a new file should follow a renamed folder is reported as a conflict
+    # that isn't one, so that guess is switched off.
+    args = ["-c", "merge.directoryRenames=false", "merge-tree", "--write-tree", "-z"]
+    result = git(repo, [*args, "--no-messages", ours, theirs])
+    if result.code not in (0, 1) or not result.out:
+        return failure("merge", result)
+    merged = parse_merge_tree(result.out)
+    if result.code == 0:
+        return merged.tree, ()
+    sides = tuple(git(repo, ["ls-tree", "-r", "-z", commit]) for commit in (ours, theirs))
+    fixes = settle(merged, parse_ls_tree(sides[0].out), parse_ls_tree(sides[1].out), winner)
+    if isinstance(fixes, GitFail):
+        return fixes
+    tree = _tree_with_fixes(git, repo, merged.tree, index_info(fixes, len(ours)))
+    if isinstance(tree, GitFail):
+        return tree
+    return tree, tuple(Overridden(fix.path, remote, winner) for fix in fixes)
+
+
+def _merge_remote(
+    git: Git, repo: Path, branch: str, so_far: Merged, remote: str, winner: Winner
+) -> Merged | GitFail:
+    """Return the tip after bringing in one remote's branch."""
+    theirs = _tip(git, repo, f"refs/remotes/{remote}/{branch}")
+    if not theirs or _contains(git, repo, so_far.tip, theirs):
+        return so_far
+    if _contains(git, repo, theirs, so_far.tip):
+        return Merged(theirs, (*so_far.lines, f"Pulled {remote}"), so_far.overridden)
+    merged = _merge_trees(git, repo, so_far.tip, theirs, remote, winner)
+    if isinstance(merged, GitFail):
+        return GitFail(merged.kind, f"Can't merge {remote}: {merged.message}")
+    tree, overridden = merged
+    title = f"Merge {remote}/{branch} into {branch}"
+    note = f"Repo Manager kept the {winner.value} version of: " + ", ".join(
+        item.path for item in overridden
+    )
+    message = f"{title}\n\n{note}\n" if overridden else f"{title}\n"
+    args = ["commit-tree", tree, "-p", so_far.tip, "-p", theirs]
+    commit = git(repo, args, stdin=message)
+    if commit.code != 0:
+        return failure("commit", commit)
+    conflicts = f", settled {count(len(overridden), 'conflict')}" if overridden else ""
+    return Merged(
+        commit.out.strip(),
+        (*so_far.lines, f"Pulled and merged {remote}{conflicts}"),
+        (*so_far.overridden, *overridden),
+    )
+
+
+def _move_branch(git: Git, repo: Path, branch: str, old: str, new: str) -> GitFail | None:
+    """Move the branch forward, updating the folder's files when it is checked out."""
+    head = git(repo, ["symbolic-ref", "--quiet", "HEAD"]).out.strip()
+    if head == f"refs/heads/{branch}":
+        if _tip(git, repo, "HEAD") != old:
+            return GitFail("moved", "The branch changed while syncing; try again")
+        # Git refuses this, changing nothing, if it would overwrite an unsaved file.
+        args = ["merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", "--quiet", new]
+        result = git(repo, args)
+    else:
+        # Fetching from the repo itself refuses to move a branch that another worktree uses.
+        args = ["fetch", "--quiet", "--no-write-fetch-head", "--no-recurse-submodules", "."]
+        result = git(repo, [*args, f"{new}:refs/heads/{branch}"])
+    return failure("update", result) if result.code != 0 else None
+
+
+def _push(git: Git, repo: Path, branch: str, remote: str) -> GitFail | None:
+    """Push the branch to one remote, never forcing."""
+    spec = f"refs/heads/{branch}:refs/heads/{branch}"
+    result = git(repo, ["push", "--quiet", "--", remote, spec], timeout=NETWORK_TIMEOUT)
+    return failure("push", result) if result.code != 0 else None
+
+
+def skip_reason(state: RepoState, ticked: Sequence[str]) -> str:
+    """Return why Sync must leave a repo alone, or an empty string when it may go ahead.
+
+    Args:
+        state: The repo, read just now.
+        ticked: The remotes included in Sync.
+    """
+    if state.operation:
+        return f"an unfinished {state.operation} is in the way"
+    if state.changes:
+        return f"{count(state.changes, 'unsaved or untracked file')}"
+    if state.branch is None:
+        return "it has no commits yet"
+    return "" if ticked else "no remote is ticked"
+
+
+def sync_repo(
+    git: Git, state: RepoState, ticked: Sequence[str], winner: Winner, stamp: str
+) -> SyncReport:
+    """Pull and merge the ticked remotes by priority, then push to all of them.
+
+    Args:
+        git: Runs git commands.
+        state: The repo, read just now; its selected branch is the one synced.
+        ticked: The remotes to sync with, priority A first.
+        winner: Whose whole file is kept in a conflict.
+        stamp: The current time as used in file names, naming the restore point.
+
+    Returns:
+        What happened. Expected problems are in the report, never raised.
+    """
+    repo, reason = state.path, skip_reason(state, ticked)
+    if reason or state.branch is None:
+        return SyncReport(repo, Outcome.SKIPPED, (f"Skipped: {reason}",), (), "", {})
+    branch = state.branch
+    contacts = {name: fetch(git, repo, name) for name in ticked}
+    unreachable = tuple(
+        f"Can't reach {name}: {contact.message}"
+        for name, contact in contacts.items()
+        if not contact.ok
+    )
+    reached = tuple(name for name in ticked if contacts[name].ok)
+
+    def stopped(problem: str) -> SyncReport:
+        return SyncReport(repo, Outcome.FAILED, (*unreachable, problem), (), "", contacts)
+
+    if not reached:
+        return stopped("Nothing was changed")
+    start = _tip(git, repo, f"refs/heads/{branch}")
+    merged = Merged(start, (), ())
+    for remote in pull_order(reached, winner):
+        step = _merge_remote(git, repo, branch, merged, remote, winner)
+        if isinstance(step, GitFail):
+            return stopped(f"{step.message}. Nothing was changed")
+        merged = step
+    backup = ""
+    if merged.tip != start:
+        backup = f"{BACKUP_PREFIX}{stamp}-{branch}"
+        saved = git(repo, ["update-ref", backup, start])
+        if saved.code != 0:
+            return stopped(
+                f"No restore point: {failure('backup', saved).message}. Nothing was changed"
+            )
+        problem = _move_branch(git, repo, branch, start, merged.tip)
+        if problem is not None:
+            git(repo, ["update-ref", "-d", backup])
+            return stopped(f"{problem.message}. Nothing was changed")
+    pushed, refused, push_contacts = _push_all(git, repo, branch, reached)
+    troubles = (*unreachable, *refused)
+    return SyncReport(
+        path=repo,
+        outcome=Outcome.PARTIAL if troubles else Outcome.DONE,
+        lines=(*merged.lines, *pushed, *troubles) or ("Already up to date",),
+        overridden=merged.overridden,
+        backup=backup,
+        contacts={**contacts, **push_contacts},
+    )
+
+
+def _push_all(
+    git: Git, repo: Path, branch: str, remotes: Sequence[str]
+) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, Contact]]:
+    """Push to every remote that is behind; return the successes, the refusals and contacts."""
+    tip = _tip(git, repo, f"refs/heads/{branch}")
+    behind = tuple(r for r in remotes if _tip(git, repo, f"refs/remotes/{r}/{branch}") != tip)
+    results = tuple((name, _push(git, repo, branch, name)) for name in behind)
+    # Git records a push only for branches the clone follows, so ask the remote itself.
+    contacts = {name: fetch(git, repo, name) for name, problem in results if problem is None}
+    return (
+        tuple(f"Pushed to {name}" for name, problem in results if problem is None),
+        tuple(f"{name} refused the push: {p.message}" for name, p in results if p is not None),
+        contacts,
+    )

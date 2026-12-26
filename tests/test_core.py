@@ -1,0 +1,183 @@
+"""Pure logic, plus scanning and reading."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from repo_manager.applog import (
+    LIVE,
+    Backup,
+    Limits,
+    Log,
+    LogFile,
+    backup_name,
+    save_diagnostics,
+    to_delete,
+)
+from repo_manager.files import load_settings, save_settings
+from repo_manager.git import git_environment, hide_login, run_git
+from repo_manager.model import Contact, GitFail, Light, RemoteState, RepoState, Winner
+from repo_manager.prefs import (
+    RepoPrefs,
+    Settings,
+    from_json,
+    match_remotes,
+    sync_remotes,
+    to_json,
+    with_new_remote,
+    with_priority,
+    with_tick,
+)
+from repo_manager.read import add_remote, count_changes, fetch_all, read_repo, remote_problem
+from repo_manager.scan import find_repos
+from repo_manager.status import remote_light, repo_light
+
+from .helpers import g, new_repo, remote_edit, save, state_of, with_remotes
+
+
+def test_scan_stops_at_repos_and_at_three_levels(tmp_path: Path) -> None:
+    for name in ("top/.git", "top/inner/.git", "a/b/three/.git", "a/b/c/four/.git", "plain/x"):
+        (tmp_path / name).mkdir(parents=True)
+    (tmp_path / "linked").mkdir()
+    (tmp_path / "linked/.git").write_text("gitdir: elsewhere")
+    (tmp_path / "loop").symlink_to(tmp_path)
+    assert find_repos(tmp_path) == (tmp_path / "a/b/three", tmp_path / "top")
+    assert find_repos(tmp_path / "top") == (tmp_path / "top",)
+
+
+OK = Contact(True)
+
+
+def remote(
+    contact: Contact | None = OK, ahead: int = 0, behind: int = 0, has: bool = True
+) -> RemoteState:
+    return RemoteState("r", "url", contact, has, ahead, behind)
+
+
+@pytest.mark.parametrize(
+    ("item", "light"),
+    [
+        (remote(), Light.GREEN),
+        (remote(ahead=1), Light.AMBER),
+        (remote(behind=1), Light.AMBER),
+        (remote(has=False), Light.AMBER),
+        (remote(None, ahead=1), Light.GREY),
+        (remote(Contact(False, "x")), Light.GREY),
+    ],
+)
+def test_lights(item: RemoteState, light: Light) -> None:
+    clean = RepoState(Path("/r"), "main", "main", (), 0, "", (item,))
+    dirty = RepoState(Path("/r"), "main", "main", (), 2, "", (item,))
+    assert remote_light(item)[0] is light
+    assert repo_light(clean, {"r"})[0] is light
+    assert repo_light(clean, ())[0] is Light.GREEN
+    assert repo_light(dirty, {"r"})[0] is Light.RED
+
+
+def test_read_real_repo(tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path, ("a",), {"f": "0\n", "g": "g\n"})
+    g(repo, "branch", "other")
+    remote_edit(tmp_path, "a", {"f": "1\n"})
+    save(repo, 'mine | "odd"', {"g": "2\n"})
+    contacts = fetch_all(run_git, repo)
+    state = read_repo(run_git, repo, None, contacts)
+    assert not isinstance(state, GitFail)
+    assert (state.branch, state.changes, state.operation) == ("main", 0, "")
+    assert [b.name for b in state.branches] == ["main", "other"]
+    assert state.branches[0].commit.author == "Ann"
+    assert (state.remotes[0].ahead, state.remotes[0].behind) == (1, 1)
+    g(repo, "mv", "f", "renamed")
+    (repo / "new").write_text("x")
+    assert state_of(repo).changes == 2
+    assert state_of(repo, "other").branch == "other"
+    assert state_of(repo, "deleted").branch == "main"
+
+
+def test_unfinished_merge_and_empty_and_broken(tmp_path: Path) -> None:
+    repo = new_repo(tmp_path / "r")
+    assert state_of(repo).branch is None
+    save(repo, "one", {"f": "1"})
+    (repo / ".git/MERGE_HEAD").write_text("")
+    assert repo_light(state_of(repo), ())[0] is Light.RED
+    (tmp_path / "bad/.git").mkdir(parents=True)
+    assert isinstance(read_repo(run_git, tmp_path / "bad", None, {}), GitFail)
+
+
+def test_count_changes() -> None:
+    assert count_changes("R  new\0old\0?? x\0 M y\0") == 3
+
+
+def test_add_remote(tmp_path: Path) -> None:
+    repo = new_repo(tmp_path / "r")
+    assert add_remote(run_git, repo, "hub", "https://me:tok@example.com/x.git") is None
+    assert state_of(repo).remotes[0].url == "https://•••@example.com/x.git"
+    assert isinstance(add_remote(run_git, repo, "hub", "x"), GitFail)
+    assert remote_problem("ok-1", "git@h:x", ()) == ""
+    for name in ("", "-x", "a/b", "a b", "a..b", "x.lock", "taken"):
+        assert remote_problem(name, "u", ("taken",))
+    assert remote_problem("x", "--upload-pack=evil", ()) and remote_problem("x", "", ())
+
+
+def test_logins_are_hidden() -> None:
+    assert hide_login("https://tok@h/x and http://a:b@h") == "https://•••@h/x and http://•••@h"
+    assert hide_login("git@github.com:me/x") == "git@github.com:me/x"
+
+
+def test_environment_drops_redirects() -> None:
+    env = git_environment({"GIT_DIR": "/x", "PATH": "p"}, {"A": "1"})
+    assert "GIT_DIR" not in env and env["PATH"] == "p" and env["A"] == "1"
+
+
+def test_prefs() -> None:
+    first = match_remotes(RepoPrefs(), ("fork", "origin"))
+    assert (first.order, first.ticked) == (("origin", "fork"), frozenset({"origin"}))
+    assert (
+        match_remotes(with_tick(first, "origin", False), ("fork", "origin")).ticked == frozenset()
+    )
+    added = with_new_remote(first, "lab")
+    assert (added.order[-1], sync_remotes(added)) == ("lab", ("origin", "lab"))
+    moved = with_priority(added, "lab", 0)
+    assert moved.order == ("lab", "fork", "origin")
+    assert match_remotes(moved, ("origin", "new")).order == ("origin", "new")
+
+
+def test_settings_round_trip(tmp_path: Path) -> None:
+    prefs = RepoPrefs(False, Winner.REMOTE, "dev", ("b", "a"), frozenset({"a"}))
+    settings = Settings("/x", 12, True, {"/x/r": prefs})
+    path = tmp_path / "deep/settings.json"
+    assert from_json(to_json(settings)) == settings
+    assert save_settings(path, settings) == ""
+    assert load_settings(path, datetime(2026, 1, 2)) == settings
+    path.write_text("{broken")
+    assert load_settings(path, datetime(2026, 1, 2, 3, 4, 5)) == Settings()
+    assert (path.parent / "2026-01-02T030405-settings.json.bak").exists()
+    assert from_json('{"font": "x", "repos": {"/a": 3}}') == Settings(repos={"/a": RepoPrefs()})
+
+
+def test_log_limits() -> None:
+    old = [Backup(f"2026-01-0{n}T000000-{LIVE}", 10, float(n)) for n in range(1, 6)]
+    names = [b.name for b in old]
+    assert to_delete(old, 0, Limits(backups=2), 5) == tuple(names[:3])
+    assert to_delete(old, 5, Limits(folder_bytes=35), 5) == tuple(names[:2])
+    assert to_delete(old, 0, Limits(days=0), 3) == tuple(names[:2])
+    now = datetime(2026, 1, 1)
+    first = backup_name((), now)
+    assert backup_name((first,), now) == f"2026-01-01T000000-2-{LIVE}"
+
+
+def test_log_rotates_and_halts(tmp_path: Path) -> None:
+    log = Log(LogFile(tmp_path / "logs", Limits(file_bytes=300, backups=2)))
+    for _ in range(30):
+        log.info("app.start", "hello", detail="x" * 50)
+        log.debug("app.start", "not shown")
+    files = sorted(p.name for p in (tmp_path / "logs").iterdir())
+    assert len(files) == 3 and "not shown" not in (tmp_path / "logs" / LIVE).read_text()
+    assert isinstance(save_diagnostics(tmp_path / "logs", "v", datetime.now()), Path)
+    (tmp_path / "blocked").write_text("a file, not a folder")
+    broken = LogFile(tmp_path / "blocked", Limits())
+    assert broken.halted
+    (tmp_path / "blocked").unlink()
+    assert broken.clean() and not broken.halted

@@ -1,0 +1,157 @@
+"""The window, driven like a user would, against real repos."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QPushButton
+from pytestqt.qtbot import QtBot
+
+from repo_manager.__main__ import git_problem
+from repo_manager.applog import Limits, Log, LogFile
+from repo_manager.files import load_settings
+from repo_manager.git import run_git
+from repo_manager.model import RepoState, Winner
+from repo_manager.prefs import Settings
+from repo_manager.section import AddRemote
+from repo_manager.window import Window
+
+from .helpers import bare, g, new_repo, remote_edit, save, with_remotes
+
+
+@pytest.fixture
+def window(qtbot: QtBot, tmp_path: Path) -> Iterator[Window]:
+    made = Window(
+        run_git,
+        Settings(),
+        tmp_path / "cfg/settings.json",
+        Log(LogFile(tmp_path / "log", Limits())),
+    )
+    qtbot.addWidget(made)
+    made.show()
+    yield made
+    made.finish()
+
+
+def idle(qtbot: QtBot, window: Window) -> None:
+    qtbot.waitUntil(lambda: window._running == 0, timeout=20000)
+    qtbot.wait(50)
+
+
+def opened(qtbot: QtBot, window: Window, folder: Path) -> None:
+    window.open_folder(folder)
+    idle(qtbot, window)
+
+
+def click(qtbot: QtBot, window: Window, words: str, nth: int = 0) -> None:
+    found = [b for b in window.findChildren(QPushButton) if b.text() == words]
+    qtbot.mouseClick(found[nth], Qt.MouseButton.LeftButton)  # type: ignore[no-untyped-call]  # pytest-qt
+
+
+def words_in(window: Window, path: Path) -> set[str]:
+    return {x.text() for x in window._sections[path].findChildren(QLabel) if x.isVisible()}
+
+
+def test_shows_repos_and_syncs(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    one = with_remotes(home / "one", ("origin", "backup"), {"f": "0\n"})
+    save(one, "mine", {"f": "1\n"})
+    remote_edit(home / "one", "origin", {"g": "g\n"})
+    two = new_repo(home / "two")
+    (two / "x").write_text("new")
+    opened(qtbot, window, home)
+    assert {one, two} <= set(window._sections)
+    assert "1 to push, 1 to pull" in words_in(window, one)
+    assert "1 unsaved or untracked file" in words_in(window, two)
+    assert window._prefs(one).ticked == {"origin"}
+    click(qtbot, window, "All", 1)
+    assert window._prefs(one).ticked == {"origin", "backup"}
+    click(qtbot, window, "Sync")
+    assert not window._sync.isEnabled()
+    idle(qtbot, window)
+    assert "Up to date" in words_in(window, one)
+    assert g(home / "one/backup.git", "rev-parse", "main") == g(one, "rev-parse", "main")
+    assert (two / "x").exists() and "Skipped" in window._report.toPlainText()
+
+
+def test_choices_are_remembered(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path / "home", ("origin", "lab"), {"f": "0\n"})
+    g(repo, "branch", "dev")
+    opened(qtbot, window, repo)
+    section = window._sections[repo]
+    section._remote.click()
+    section.findChildren(QCheckBox)[0].click()
+    combo = section.findChildren(QComboBox)[0]
+    combo.setCurrentIndex(combo.findData("dev"))
+    combo.activated.emit(combo.currentIndex())
+    qtbot.wait(300)
+    section.priority.emit("lab", 0)
+    qtbot.wait(500)
+    prefs = load_settings(tmp_path / "cfg/settings.json", datetime.now()).repos[str(repo)]
+    assert (prefs.included, prefs.winner, prefs.branch) == (False, Winner.REMOTE, "dev")
+    assert prefs.order == ("lab", "origin")
+    click(qtbot, window, "All Local")
+    assert window._prefs(repo).winner is Winner.LOCAL
+    click(qtbot, window, "None", 0)
+    click(qtbot, window, "Sync")
+    assert window._report.toPlainText() == "No repo is ticked."
+
+
+def test_add_remote(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path / "home", ("origin",), {"f": "0\n"})
+    opened(qtbot, window, repo)
+    dialog = AddRemote("work", ("origin",), window)
+    dialog.name.setText("origin")
+    dialog.url.setText("x")
+    assert not dialog._add.isEnabled()
+    window.add_remote(repo, "lab", str(bare(tmp_path / "lab.git")))
+    idle(qtbot, window)
+    assert g(repo, "remote").split() == ["lab", "origin"]
+    assert window._prefs(repo).ticked == {"origin", "lab"}
+    assert "Doesn't have this branch" in words_in(window, repo)
+
+
+def test_quick_read_sees_edits_and_ignores_no_change(
+    qtbot: QtBot, window: Window, tmp_path: Path
+) -> None:
+    repo = with_remotes(tmp_path / "home", ("origin",), {"f": "0\n"})
+    opened(qtbot, window, repo)
+    row = window._sections[repo].findChildren(QCheckBox)[1]
+    window.reread_all()
+    assert window._sync.isEnabled()
+    qtbot.wait(400)
+    assert window._sections[repo].findChildren(QCheckBox)[1] is row
+    (repo / "f").write_text("edit")
+    window.reread_all()
+    qtbot.waitUntil(lambda: "1 unsaved or untracked file" in words_in(window, repo))
+    state = window._states[repo]
+    assert isinstance(state, RepoState) and state.remotes[0].contact is not None
+
+
+def test_font_and_look(qtbot: QtBot, window: Window) -> None:
+    click(qtbot, window, "A+")
+    assert QApplication.font().pointSize() == window._settings.font == 11
+    click(qtbot, window, "A")
+    assert window._settings.font == 10
+    before = window._is_dark()
+    window._look.click()
+    assert window._is_dark() is not before
+
+
+def test_full_logs_stop_the_app(window: Window, tmp_path: Path) -> None:
+    window._log.file.folder = tmp_path / "blocked"
+    (tmp_path / "blocked").write_text("")
+    window._check_log()
+    assert window._banner.isVisible() and not window._sync.isEnabled()
+    (tmp_path / "blocked").unlink()
+    window._check_log()
+    assert not window._banner.isVisible() and window._sync.isEnabled()
+
+
+def test_git_version() -> None:
+    assert git_problem("git version 2.52.0") == ""
+    assert git_problem("git version 2.30.1") and git_problem("")
