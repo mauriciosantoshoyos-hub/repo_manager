@@ -3,6 +3,8 @@
 Finds the git repos in a folder (up to three levels down), shows how each one stands, and
 syncs them all with one button.
 
+![The Repo Manager window, listing four repos with their lights, remotes and Sync buttons](docs/screenshot.png)
+
 ## Start it with `start.scm`
 
 `start.scm` is the start script. It updates Repo Manager, builds it with Guix, and opens it. The
