@@ -1,5 +1,7 @@
 # Repo Manager
 
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/mauriciosarr)
+
 Finds the git repos in a folder (up to three levels down), shows how each one stands, and
 syncs them all with one button.
 
