@@ -32,6 +32,11 @@ in front of the command.
 - Without Guix: `pip install PySide6`, then `python -m repo_manager ~/projects`. This needs
   git 2.40 or newer.
 
+## Help
+
+The app's **Help** tab (F1) explains every part of the window, how to fix problems it can't fix by
+itself, and the basics of git. Its text is in `repo_manager/help/`.
+
 ## What Sync does
 
 The large Sync button works on every ticked repo. The small one beside a repo syncs only that

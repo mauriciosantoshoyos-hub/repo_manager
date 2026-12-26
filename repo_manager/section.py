@@ -31,7 +31,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .controls import AddNode, Choice, Fold, LongText, Text, Tick, Title, joined
+from .controls import AddNode, Choice, Fold, LinkText, LongText, Text, Tick, Title, joined
+from .helptext import topic_for
 from .icons import folder_icon, host_icon, seen_icon, winner_icon
 from .model import GitFail, Light, RemoteState, RepoState, Winner
 from .prefs import RepoPrefs, priority_letter
@@ -131,6 +132,7 @@ class Section(QFrame):
     sync_clicked = Signal()
     edit_clicked = Signal(str)
     collapsed = Signal(bool)
+    help_clicked = Signal(str)
 
     _FIRST_REMOTE, _ADD, _RESULT = 2, 98, 99
 
@@ -174,7 +176,9 @@ class Section(QFrame):
             side.setCheckable(True)
             self._sides.addButton(side)
         self._commit, self._result = LongText("", dim=True), LongText()
+        self._fix, self._fix_topic = LinkText("How to fix this"), ""
         self._result.hide()
+        self._fix.hide()
         self._add = AddNode(16, 20)
         self._grid = QGridLayout(self)
         self._sync = QPushButton("Sync")
@@ -216,7 +220,11 @@ class Section(QFrame):
         grid.addLayout(head, 0, 4, 1, 5)
         grid.addLayout(under, 1, 4, 1, 5)
         grid.addWidget(self._add, self._ADD, 2, 1, 4, left)
-        grid.addWidget(self._result, self._RESULT, 4, 1, 5)
+        foot = QHBoxLayout()
+        foot.setSpacing(12)
+        foot.addWidget(self._result, 1)
+        foot.addWidget(self._fix)
+        grid.addLayout(foot, self._RESULT, 4, 1, 5)
 
     def _connect(self) -> None:
         # "clicked" and "activated" fire only for the user, never when we fill things in.
@@ -226,6 +234,7 @@ class Section(QFrame):
         self._branch.activated.connect(lambda i: self.branch.emit(self._branch.itemData(i)))
         self._add.clicked.connect(self.add_clicked)
         self._sync.clicked.connect(self.sync_clicked)
+        self._fix.clicked.connect(lambda: self.help_clicked.emit(self._fix_topic))
         self._fold.clicked.connect(self.collapsed)
         self._title.clicked.connect(lambda: self.collapsed.emit(not self._fold.isChecked()))
 
@@ -253,7 +262,7 @@ class Section(QFrame):
             self._show_remotes(state.remotes, prefs, servers)
         elif state is not None:
             self._show_light(Light.GREY, "Can't read this repo")
-            self._commit.show_text(state.message)
+            self.show_result(state.message, state.message, topic_for(state.message))
         else:
             self._show_light(Light.GREY, "Reading…")
         self.lock(self._locked, self._can_sync)
@@ -275,7 +284,7 @@ class Section(QFrame):
         for widget in details:
             widget.setVisible(not collapsed)
         self._branch.setVisible(not collapsed and self._branch.count() > 0)
-        self._result.setVisible(not collapsed and bool(self._result.text()))
+        self._show_result_line(collapsed)
         self._brief.setVisible(collapsed)
         self._winner_mark.setVisible(collapsed)
 
@@ -295,11 +304,23 @@ class Section(QFrame):
             if isinstance(cell, Tick | Choice | QPushButton):
                 cell.setEnabled(not locked)
 
-    def show_result(self, text: str, details: str) -> None:
-        """Show the outcome of the last sync or change; empty text hides it."""
+    def show_result(self, text: str, details: str, topic: str = "") -> None:
+        """Show the outcome of the last sync or change.
+
+        Args:
+            text: One line saying what happened; empty hides it.
+            details: Everything there is to say, for the tooltip.
+            topic: The help topic that explains how to fix it, or empty.
+        """
         self._result.show_text(text)
         self._result.setToolTip(tip(details))
-        self._result.setVisible(bool(text) and not self._fold.isChecked())
+        self._fix_topic = topic
+        self._show_result_line(self._fold.isChecked())
+
+    def _show_result_line(self, collapsed: bool) -> None:
+        shown = bool(self._result.text()) and not collapsed
+        self._result.setVisible(shown)
+        self._fix.setVisible(shown and bool(self._fix_topic))
 
     def _fit_text(self) -> None:
         """Set everything whose size follows the text size."""
@@ -460,7 +481,7 @@ class Section(QFrame):
         tick.clicked.connect(lambda now: self.ticked.emit(name, now))
         light, words = remote_light(remote)
         why = remote.contact.message if remote.contact is not None else ""
-        picture, status = QLabel(), Text(words, dim=not on)
+        picture, status = QLabel(), self._status_text(remote, words, on)
         picture.setPixmap(lamp(light, self._stop_size(), solid=on))
         picture.setContentsMargins(self._indent(), 0, 0, 0)
         picture.setAccessibleName(f"{light.value}: {words}")
@@ -486,6 +507,15 @@ class Section(QFrame):
             self._grid.addWidget(choice, row, 8)
             self._cells = (*self._cells, choice)
 
+    def _status_text(self, remote: RemoteState, words: str, on: bool) -> Text:
+        """Return a remote's status; one that can't be reached links to the help on why."""
+        if remote.contact is None or remote.contact.ok:
+            return Text(words, dim=not on)
+        topic = topic_for(remote.contact.message) or "offline"
+        link = LinkText(words)
+        link.clicked.connect(lambda: self.help_clicked.emit(topic))
+        return link
+
     def _badge(self, remote: RemoteState, servers: Mapping[str, Server]) -> QLabel:
         """Return the picture for the kind of server a remote is on."""
         host = self._host(remote, servers)
@@ -505,6 +535,26 @@ class Section(QFrame):
         choice.setAccessibleName(f"Priority of {name}")
         choice.activated.connect(lambda new: self.priority.emit(name, new))
         return choice
+
+    def parts(self) -> Mapping[str, QWidget]:
+        """Return the parts that the Help tab explains, by their name in tour.md."""
+        whole = {"include": self._include, "light": self._lamp, "fold": self._fold}
+        line = {"name": self._title, "sync-one": self._sync} | dict(
+            zip(("marks",), self._marks[:1], strict=False)
+        )
+        if self._fold.isChecked():
+            return {**whole, **line, "winner-mark": self._winner_mark, "status": self._brief}
+        names = ("tick", "remote-light", "remote", "address", "remote-status", "edit", "priority")
+        return {
+            **whole,
+            **line,
+            "branch": self._branch,
+            "keep": self._winner_switch,
+            "status": self._status,
+            "commit": self._commit,
+            "add": self._add,
+            **dict(zip(names, self._cells, strict=False)),
+        }
 
     def paintEvent(self, event: QPaintEvent) -> None:
         """Draw the line from the repo to its remotes, behind everything else."""

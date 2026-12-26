@@ -7,15 +7,18 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPointF, Qt, QUrl
 from PySide6.QtGui import QColor, QFontInfo, QPixmap
 from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QPushButton
 from pytestqt.qtbot import QtBot
 
 from repo_manager.__main__ import git_problem
 from repo_manager.applog import Limits, Log, LogFile
+from repo_manager.controls import LinkText
 from repo_manager.files import load_settings
 from repo_manager.git import run_git
+from repo_manager.help import HelpPage, _stage
+from repo_manager.helptext import parse_help
 from repo_manager.icons import host_icon
 from repo_manager.model import Light, RepoState, Winner
 from repo_manager.prefs import Settings
@@ -383,7 +386,9 @@ def test_statuses_stay_lined_up_through_a_sync(
     qtbot.wait(100)
 
     def edges() -> set[int]:
-        return {window._sections[path]._winner_mark.x() for path in repos}
+        # From the right, because opening the report can make a scroll bar appear.
+        rows = [window._sections[path] for path in repos]
+        return {row.width() - row._winner_mark.x() for row in rows}
 
     usual = edges()
     assert len(usual) == 1
@@ -430,3 +435,102 @@ def test_remote_names_line_up_in_the_title_line(
     qtbot.wait(100)
     assert places("a") == places("b")[:2]
     assert len({window._sections[path]._title.x() for path in repos.values()}) == 1
+
+
+def test_tour_explains_every_part_and_nothing_else(qtbot: QtBot, tmp_path: Path) -> None:
+    stage, parts = _stage(tmp_path)
+    qtbot.addWidget(stage)
+    text = (Path(__file__).parent.parent / "repo_manager/help/tour.md").read_text(encoding="utf-8")
+    assert {topic.key for topic in parse_help(text)} == set(parts)
+
+
+def test_tour_follows_the_mouse_and_the_keys(qtbot: QtBot, tmp_path: Path) -> None:
+    page = HelpPage(tmp_path)
+    qtbot.addWidget(page)
+    page.resize(900, 700)
+    page.show()
+    picture = page.tour.picture
+    for key, spot in picture._spots.items():
+        at = picture.spot_at(QPointF(spot.center()) * picture._scale())
+        assert at == key, f"{key} is hidden behind {at}"
+        picture.point_to(key)
+        assert page.tour._name.text() == page.tour._words[key].title
+    first, second = tuple(picture._spots)[:2]
+    picture.point_to(first)
+    qtbot.keyClick(picture, Qt.Key.Key_Right)  # type: ignore[no-untyped-call]  # pytest-qt
+    assert picture.key == second
+    qtbot.keyClick(picture, Qt.Key.Key_Left)  # type: ignore[no-untyped-call]  # pytest-qt
+    assert picture.key == first
+
+
+def test_contents_and_page_move_together(qtbot: QtBot, tmp_path: Path) -> None:
+    page = HelpPage(tmp_path)
+    qtbot.addWidget(page)
+    page.resize(700, 500)
+    page.show()
+    assert [t.title for t in page.topics if t.level == 1] == [
+        "How to use this app",
+        "Common problems this app can't fix",
+        "Git 101",
+    ]
+    for key in ("unrelated", "flow", "tour"):
+        page.go_to(key)
+        qtbot.wait(120)
+        assert abs(page._headings[key][0].y() - page.reader.verticalScrollBar().value()) <= 2
+        assert page.contents.currentItem() is page._entries[key]
+    page.reader.verticalScrollBar().setValue(page._headings["routine"][0].y() + 5)
+    assert page.contents.currentItem() is page._entries["routine"]
+    assert page.reader.horizontalScrollBar().maximum() == 0
+    assert page.contents.x() > page.reader.x()
+
+
+def test_copy_gives_the_exact_commands(qtbot: QtBot, tmp_path: Path) -> None:
+    page = HelpPage(tmp_path)
+    qtbot.addWidget(page)
+    code = next(code for code in page._codes if "--allow-unrelated" in code._text)
+    code.copy.click()
+    copied = QApplication.clipboard().text()
+    assert copied == "git pull --no-rebase --allow-unrelated-histories origin main"
+
+
+def test_problems_link_to_their_help(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    repo = with_remotes(home / "mine", (), {"f": "mine\n"})
+    with_remotes(tmp_path / "theirs", ("origin",), {"r": "theirs\n"})
+    g(repo, "remote", "add", "origin", str(tmp_path / "theirs/origin.git"))
+    opened(qtbot, window, home)
+    window.sync()
+    idle(qtbot, window)
+    assert "How to fix this" in window._report.toPlainText()
+    assert 'href="#unrelated"' in window._report.toHtml()
+    fix = window._sections[repo]._fix
+    assert fix.isVisible()
+    qtbot.mouseClick(fix, Qt.MouseButton.LeftButton)  # type: ignore[no-untyped-call]  # pytest-qt
+    help_page = window._help
+    assert help_page.isVisible() and not window._sections[repo].isVisible()
+    assert help_page.contents.currentItem() is help_page._entries["unrelated"]
+    window._top.tabs.setCurrentIndex(0)
+    assert window._sections[repo].isVisible()
+    window._report_link(QUrl("#lights"))
+    assert help_page.contents.currentItem() is help_page._entries["lights"]
+    # Pushing once fixes nothing here, so the link stays; a good sync clears it.
+    g(repo, "push", "-q", "--force", "origin", "main")
+    window.sync()
+    idle(qtbot, window)
+    window._show_page(0)
+    assert not fix.isVisible()
+
+
+def test_unreachable_remote_and_broken_repo_link_to_help(
+    qtbot: QtBot, window: Window, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    repo = with_remotes(home, (), {"f": "0\n"})
+    g(repo, "remote", "add", "gone", str(tmp_path / "missing.git"))
+    opened(qtbot, window, home)
+    asked: list[str] = []
+    window._sections[repo].help_clicked.connect(asked.append)
+    links = [x for x in window._sections[repo].findChildren(LinkText) if x.isVisible()]
+    assert [link.text() for link in links] == ["Can't reach it"]
+    links[0].clicked.emit()
+    assert asked == ["not-found"]

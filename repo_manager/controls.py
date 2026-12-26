@@ -54,7 +54,7 @@ class Text(QLabel):
 
 
 class Title(Text):
-    """A repo's name; clicking it collapses or expands the repo."""
+    """Text that can be clicked, such as a repo's name."""
 
     clicked = Signal()
 
@@ -73,6 +73,15 @@ class Title(Text):
             event.position().toPoint()
         ):
             self.clicked.emit()
+
+
+class LinkText(Title):
+    """Underlined words that open something."""
+
+    def __init__(self, text: str) -> None:
+        """Show the words."""
+        super().__init__(text)
+        self.setObjectName("link")
 
 
 class LongText(Text):

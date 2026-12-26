@@ -120,6 +120,7 @@ def palette(colors: Colors) -> QPalette:
         (role.PlaceholderText, colors.dim),
         (role.Highlight, colors.accent),
         (role.HighlightedText, colors.on_accent),
+        (role.Link, colors.accent),
     )
     for name, code in roles:
         made.setColor(name, QColor(code))
@@ -141,6 +142,25 @@ def style_sheet(c: Colors) -> str:
     QLabel {{ background: transparent; }}
     QLabel[dim="true"] {{ color: {c.dim}; }}
     QLabel#banner {{ background: {LAMPS[Light.RED]}; color: #ffffff; padding: 8px 16px; }}
+
+    QLabel#link {{ color: {c.accent}; text-decoration: underline; }}
+
+    QTabBar {{ background: transparent; }}
+    QTabBar::tab {{ background: transparent; color: {c.dim}; padding: 6px 12px; margin-right: 2px;
+        border: none; border-bottom: 2px solid transparent; }}
+    QTabBar::tab:hover {{ color: {c.text}; }}
+    QTabBar::tab:selected {{ color: {c.text}; border-bottom-color: {SYNC}; }}
+    QTabBar::tab:focus {{ color: {c.accent}; }}
+
+    QWidget#helpbody {{ background: {c.sheet}; }}
+    QFrame#snippet {{ background: {c.field}; border: 1px solid {c.line}; border-radius: 6px; }}
+    QFrame#tour {{ background: {c.frame}; border: 1px solid {c.line}; border-radius: 6px; }}
+    QTreeWidget {{ background: {c.frame}; border: none; border-left: 1px solid {c.line};
+        padding: 10px 4px 10px 8px; outline: none; show-decoration-selected: 0; }}
+    QTreeWidget::item {{ padding: 4px 6px; border-radius: 4px; }}
+    QTreeWidget::branch {{ background: transparent; }}
+    QTreeWidget::item:hover {{ background: {c.hover}; }}
+    QTreeWidget::item:selected {{ background: {c.accent}; color: {c.on_accent}; }}
 
     QPushButton, QToolButton {{ background: {c.field}; color: {c.text}; padding: 5px 12px;
         border: 1px solid {c.line}; border-radius: 6px; }}
@@ -184,7 +204,7 @@ def style_sheet(c: Colors) -> str:
 
     QProgressBar {{ background: {c.line}; border: none; min-height: 2px; max-height: 2px; }}
     QProgressBar::chunk {{ background: {c.accent}; }}
-    QPlainTextEdit {{ background: {c.frame}; color: {c.text}; border: none; padding: 0 12px;
+    QTextBrowser {{ background: {c.frame}; color: {c.text}; border: none; padding: 0 12px;
         selection-background-color: {c.accent}; selection-color: {c.on_accent}; }}
     QLineEdit {{ background: {c.sheet}; border: 1px solid {c.line}; border-radius: 6px;
         padding: 6px 8px; selection-background-color: {c.accent};

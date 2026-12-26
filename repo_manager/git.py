@@ -16,6 +16,11 @@ from .model import GitFail
 LOCAL_TIMEOUT = 60.0
 NETWORK_TIMEOUT = 300.0
 
+# The lines that say why git stopped. ssh's own complaint comes before git's vaguer one.
+_TELLING = re.compile(
+    r"(?i)(fatal|error|!|ssh:|remote: (error|gitea|.*(not found|denied|protected|not allowed))"
+    r"|.*(permission denied|host key verification|tell me who you are|connection (refused|timed)))"
+)
 MASK = "•••"
 _HTTP_LOGIN = re.compile(r"(?i)(https?://)[^/@\s]+@")
 
@@ -143,6 +148,6 @@ def failure(kind: str, result: GitResult) -> GitFail:
         result: The failed command.
     """
     lines = [line.strip() for line in result.err.splitlines() if line.strip()]
-    telling = [ln for ln in lines if re.match(r"(fatal|error|ERROR| ?!|remote: error)", ln)]
+    telling = [line for line in lines if _TELLING.match(line)]
     message = " ".join((telling or lines[-2:])[:3])
     return GitFail(kind, message[:400] or f"git stopped with code {result.code}")

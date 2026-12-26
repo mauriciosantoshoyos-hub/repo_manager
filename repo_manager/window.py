@@ -8,11 +8,19 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
+from html import escape
 from pathlib import Path
 
 from PySide6 import __version__ as pyside_version
 from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QCloseEvent, QDesktopServices, QFont, QFontMetrics, QKeySequence
+from PySide6.QtGui import (
+    QCloseEvent,
+    QDesktopServices,
+    QFont,
+    QFontMetrics,
+    QKeySequence,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -20,19 +28,22 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
-    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
-    QToolButton,
+    QStackedWidget,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
 from .applog import Log, save_diagnostics
-from .controls import LongText, Text, joined
+from .bars import BottomBar, TopBar
+from .controls import Text
 from .files import save_settings, stamp
 from .git import Git
+from .help import HelpPage
+from .helptext import topic_for
 from .model import Contact, Contacts, GitFail, Light, Outcome, RepoState, SyncReport, Winner
 from .prefs import (
     DEFAULT_FONT,
@@ -54,7 +65,7 @@ from .section import RemoteDialog, Section, slot_widths
 from .server import Server
 from .status import count, repo_light
 from .sync import sync_repo
-from .theme import DARK_LOOK, LIGHT_LOOK, lamp, palette, sized, style_sheet
+from .theme import DARK_LOOK, LIGHT_LOOK, palette, sized, style_sheet
 
 HELPERS = 6
 LOOKERS = 3
@@ -224,7 +235,7 @@ class Window(QWidget):
     # Building the window
 
     def _build(self) -> None:
-        self._folder = LongText()
+        self._top, self._bottom = self._top_bar(), self._bottom_bar()
         self._show_folder(self._settings.folder)
         self._banner = QLabel()
         self._banner.setObjectName("banner")
@@ -241,14 +252,27 @@ class Window(QWidget):
         whole = QVBoxLayout(self)
         whole.setContentsMargins(0, 0, 0, 0)
         whole.setSpacing(0)
-        whole.addWidget(self._top_bar())
+        whole.addWidget(self._top)
         whole.addLayout(alarm)
-        whole.addWidget(self._repo_list(), 1)
+        self._help = HelpPage(self._settings_path.parent / "icons")
+        self._pages = QStackedWidget()
+        self._pages.addWidget(self._repos_page())
+        self._pages.addWidget(self._help)
+        whole.addWidget(self._pages, 1)
+        QShortcut(QKeySequence("F1"), self, self.show_help)
+
+    def _repos_page(self) -> QWidget:
         self._meter = QProgressBar()
         self._meter.setTextVisible(False)
-        whole.addWidget(self._meter)
-        whole.addWidget(self._report_panel())
-        whole.addWidget(self._bottom_bar())
+        page = QWidget()
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self._repo_list(), 1)
+        column.addWidget(self._meter)
+        column.addWidget(self._report_panel())
+        column.addWidget(self._bottom)
+        return page
 
     def _repo_list(self) -> QScrollArea:
         self._list = QVBoxLayout()
@@ -266,7 +290,9 @@ class Window(QWidget):
         return scroll
 
     def _report_panel(self) -> QFrame:
-        self._report = QPlainTextEdit(readOnly=True)
+        self._report = QTextBrowser()
+        self._report.setOpenLinks(False)
+        self._report.anchorClicked.connect(self._report_link)
         self._report.setAccessibleName("Sync report")
         self._report.setFrameShape(QFrame.Shape.NoFrame)
         self._report_box = QFrame()
@@ -274,7 +300,9 @@ class Window(QWidget):
         head = QHBoxLayout()
         head.setContentsMargins(16, 8, 10, 0)
         self._report_title = Text("Report")
-        hide = self._button("Hide", self._report_box.hide, "Hide the report")
+        hide = QPushButton("Hide")
+        hide.setToolTip("Hide the report")
+        hide.clicked.connect(self._report_box.hide)
         hide.setProperty("quiet", True)
         head.addWidget(self._report_title, 1)
         head.addWidget(hide)
@@ -286,113 +314,59 @@ class Window(QWidget):
         self._report_box.hide()
         return self._report_box
 
-    def _button(self, words: str, action: Callable[[], object], hint: str = "") -> QPushButton:
-        button = QPushButton(words)
-        button.setToolTip(hint)
-        button.clicked.connect(lambda: action())
-        return button
-
-    def _top_bar(self) -> QFrame:
-        self._choose = self._button("Choose folder…", self._pick_folder)
-        self._refresh = self._button(
-            "Refresh", self.rescan, "Look for repos and check every remote (F5)"
-        )
+    def _top_bar(self) -> TopBar:
+        bar = TopBar()
+        self._folder, self._look = bar.folder, bar.look
+        self._choose, self._refresh = bar.choose, bar.refresh
         self._refresh.setShortcut(QKeySequence("F5"))
-        self._look = self._button("", self._switch_look)
-        self._look.setProperty("quiet", True)
-        smaller = self._button("A−", partial(self._change_font, -1), "Smaller text")
-        normal = self._button("A", partial(self._change_font, 0), "Normal text size")
-        larger = self._button("A+", partial(self._change_font, 1), "Larger text")
-        self._folder_name = Text("Repo Manager")
-        self._tally = QHBoxLayout()
-        self._tally.setSpacing(6)
-        first, second = QHBoxLayout(), QHBoxLayout()
-        first.setSpacing(8)
-        first.addWidget(self._folder_name)
-        first.addSpacing(10)
-        first.addLayout(self._tally)
-        first.addStretch(1)
-        folds = (
-            self._button("Expand all", partial(self._fold_all, False), "Show every repo in full"),
-            self._button("Collapse all", partial(self._fold_all, True), "Show one line per repo"),
-        )
-        first.addWidget(joined(folds))
-        for widget in (joined((smaller, normal, larger)), self._look, self._more_menu()):
-            first.addWidget(widget)
-        second.setSpacing(8)
-        second.addWidget(self._folder, 1)
-        second.addWidget(self._choose)
-        second.addWidget(self._refresh)
-        bar = QFrame()
-        bar.setObjectName("top")
-        column = QVBoxLayout(bar)
-        column.setContentsMargins(16, 12, 12, 12)
-        column.setSpacing(6)
-        column.addLayout(first)
-        column.addLayout(second)
+        self._choose.clicked.connect(self._pick_folder)
+        self._refresh.clicked.connect(self.rescan)
+        self._look.clicked.connect(self._switch_look)
+        bar.font_step.connect(self._change_font)
+        bar.folded.connect(self._fold_all)
+        bar.page_picked.connect(self._show_page)
+        bar.logs.setMenu(self._more_menu())
         return bar
 
-    def _more_menu(self) -> QToolButton:
+    def _more_menu(self) -> QMenu:
         menu = QMenu(self)
         debug = menu.addAction("Detailed logging")
         debug.setCheckable(True)
         debug.toggled.connect(self._log.set_debug)
         menu.addAction("Open log folder", self._open_logs)
         menu.addAction("Save diagnostics", self._diagnostics)
-        more = QToolButton()
-        more.setText("Logs")
-        more.setProperty("quiet", True)
-        more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        more.setMenu(menu)
-        return more
+        return menu
 
-    def _bottom_bar(self) -> QFrame:
-        self._sync = self._button("Sync", self.sync, "Pull, merge and push every ticked repo")
-        self._sync.setObjectName("sync")
-        self._progress = Text(dim=True)
-        local, remote = Winner.LOCAL, Winner.REMOTE
-        groups: tuple[tuple[str, tuple[tuple[str, Callable[[], None], str], ...]], ...] = (
-            (
-                "Repos",
-                (
-                    ("All", partial(self._include_all, True), "Tick every repo"),
-                    ("None", partial(self._include_all, False), "Untick every repo"),
-                ),
-            ),
-            (
-                "Remotes",
-                (
-                    ("All", partial(self._tick_all, True), "Tick every remote"),
-                    ("None", partial(self._tick_all, False), "Untick every remote"),
-                ),
-            ),
-            (
-                "Conflicts",
-                (
-                    ("All Local", partial(self._all_winner, local), "Always keep local files"),
-                    ("All Remote", partial(self._all_winner, remote), "Always keep remote files"),
-                ),
-            ),
-        )
-        bar = QFrame()
-        bar.setObjectName("bar")
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(16, 12, 12, 12)
-        row.setSpacing(8)
-        self._bulk: tuple[QPushButton, ...] = ()
-        for title, parts in groups:
-            buttons = tuple(self._button(*part) for part in parts)
-            for button in buttons:
-                button.setAccessibleName(button.toolTip())
-            self._bulk = (*self._bulk, *buttons)
-            row.addWidget(Text(title, dim=True))
-            row.addWidget(joined(buttons))
-            row.addSpacing(12)
-        row.addStretch(1)
-        row.addWidget(self._progress)
-        row.addSpacing(6)
-        row.addWidget(self._sync)
+    def _bottom_bar(self) -> BottomBar:
+        bar = BottomBar()
+        self._sync, self._progress, self._bulk = bar.sync, bar.progress, bar.bulk
+        self._sync.clicked.connect(self.sync)
+        bar.included.connect(self._include_all)
+        bar.ticked.connect(self._tick_all)
+        bar.winner.connect(self._all_winner)
         return bar
+
+    # Help
+
+    def _show_page(self, page: int) -> None:
+        """Show the repos or the help."""
+        self._top.show_page(page)
+        self._pages.setCurrentIndex(page)
+
+    def show_help(self, topic: str = "") -> None:
+        """Open the Help tab, at a topic when one is named."""
+        self._show_page(1)
+        if topic:
+            self._help.go_to(topic)
+
+    def _report_link(self, link: QUrl) -> None:
+        """Follow a "How to fix this" link in the report."""
+        self.show_help(link.fragment())
+
+    def _say(self, text: str, topic: str = "") -> None:
+        """Add lines to the report, with a link to the help topic that explains them."""
+        link = f' <a href="#{topic}">How to fix this</a>' if topic else ""
+        self._report.append(f'<p style="margin: 0; white-space: pre-wrap">{escape(text)}{link}</p>')
 
     # Running work on helper threads
 
@@ -474,19 +448,7 @@ class Window(QWidget):
         if wanted == self._tally_shown:
             return
         self._tally_shown = wanted
-        while (item := self._tally.takeAt(0)) is not None:
-            if (old := item.widget()) is not None:
-                old.hide()
-                old.deleteLater()
-        size, counts = wanted
-        for light, words, number in counts:
-            picture, total = QLabel(), Text(str(number))
-            picture.setPixmap(lamp(light, size))
-            total.setContentsMargins(0, 0, 8, 0)
-            for widget in (picture, total):
-                widget.setToolTip(f"{count(number, 'repo')}: {words}")
-                self._tally.addWidget(widget)
-                widget.show()
+        self._top.show_tally(wanted[1], wanted[0])
 
     def _found(self, folder: Path, generation: int, result: object) -> None:
         if generation != self._generation or not isinstance(result, tuple):
@@ -526,6 +488,7 @@ class Window(QWidget):
         section.collapsed.connect(lambda on: self._edit(path, lambda p: replace(p, collapsed=on)))
         section.edit_clicked.connect(partial(self._ask_edit, path))
         section.sync_clicked.connect(lambda: self._sync_repos((path,)))
+        section.help_clicked.connect(self.show_help)
         section.add_clicked.connect(partial(self._ask_remote, path))
         self._sections[path] = section
         section.show_repo(None, self._prefs(path), self._servers)
@@ -683,7 +646,9 @@ class Window(QWidget):
             return
         if isinstance(result, GitFail):
             self._log.warn("remote.add_failed", "A remote wasn't added", reason=result.message)
-            self._sections[path].show_result(f"Not added: {result.message}", result.message)
+            self._sections[path].show_result(
+                f"Not added: {result.message}", result.message, topic_for(result.message)
+            )
             return
         self._log.info("remote.added", "A remote was added")
         prefs = with_new_remote(self._prefs(path), name)
@@ -716,7 +681,9 @@ class Window(QWidget):
         self._oldest[path] = self._ticket(path)
         if isinstance(result, GitFail):
             self._log.warn("remote.edit_failed", "A remote wasn't changed", reason=result.message)
-            self._sections[path].show_result(f"Not changed: {result.message}", result.message)
+            self._sections[path].show_result(
+                f"Not changed: {result.message}", result.message, topic_for(result.message)
+            )
         else:
             self._log.info("remote.edited", "A remote was changed")
             self._sections[path].show_result("", "")
@@ -757,10 +724,11 @@ class Window(QWidget):
         level = self._log.info if report.outcome is not Outcome.FAILED else self._log.warn
         level("sync.repo", "A repo's sync ended", outcome=report.outcome.value, reason=reason)
         text = report_text(path.name, report)
-        self._report.appendPlainText(text)
+        topic = "" if report.outcome is Outcome.DONE else topic_for("; ".join(report.lines))
+        self._say(text, topic)
         dropped = len(report.overridden)
         check = f"; check {count(dropped, 'file')} below" if dropped else ""
-        self._sections[path].show_result("; ".join(report.lines) + check, text)
+        self._sections[path].show_result("; ".join(report.lines) + check, text, topic)
         self._show(path, ticket, result.after)
 
     # Look, logs and closing
@@ -775,13 +743,12 @@ class Window(QWidget):
         font = app.font()
         app.setPalette(palette(colors))
         app.setStyleSheet(style_sheet(colors))
-        self._look.setText("Light look" if dark else "Dark look")
-        self._look.setToolTip(f"Switch to the {'light' if dark else 'dark'} look")
-        self._folder_name.setFont(sized(font, 5, QFont.Weight.DemiBold))
+        self._top.fit(font, dark)
+        self._bottom.fit(font)
         self._report.setFixedHeight(QFontMetrics(font).lineSpacing() * 8 + 12)
         self._report_title.setFont(sized(font, 0, QFont.Weight.DemiBold))
-        self._sync.setFont(sized(font, 1, QFont.Weight.DemiBold))
         self._show_tally()
+        self._help.fit()
         for path in self._sections:
             self._draw(path)
 
@@ -825,14 +792,14 @@ class Window(QWidget):
         saved = save_diagnostics(self._log.file.folder, about + "\n", datetime.now())
         self._report_box.show()
         problem = isinstance(saved, str)
-        self._report.appendPlainText(f"{'Not saved' if problem else 'Diagnostics saved'}: {saved}")
+        self._say(f"{'Not saved' if problem else 'Diagnostics saved'}: {saved}")
 
     def _save(self) -> None:
         problem = save_settings(self._settings_path, self._settings)
         if problem:
             self._log.warn("settings.save_failed", "Settings weren't saved", reason=problem)
             self._report_box.show()
-            self._report.appendPlainText(f"Your choices can't be saved: {problem}")
+            self._say(f"Your choices can't be saved: {problem}")
 
     def reread_all(self) -> None:
         """Update the lights from what is on disk, when nothing else is running."""
