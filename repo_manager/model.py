@@ -67,7 +67,9 @@ class RemoteState:
     """One remote compared with the selected branch.
 
     ahead counts commits only we have, behind counts commits only the remote has.
-    has_branch is False when the remote doesn't have the selected branch.
+    has_branch is False when the remote doesn't have the selected branch. address is what
+    the repo's settings say, which can be a short form of url. push_url is the separate
+    address pushes go to, or empty for the usual case of using the same one.
     """
 
     name: str
@@ -76,6 +78,8 @@ class RemoteState:
     has_branch: bool
     ahead: int
     behind: int
+    address: str = ""
+    push_url: str = ""
 
 
 @dataclass(frozen=True, slots=True)

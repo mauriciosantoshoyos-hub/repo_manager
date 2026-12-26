@@ -154,6 +154,10 @@ def style_sheet(c: Colors) -> str:
     QPushButton[quiet="true"]:hover, QToolButton[quiet="true"]:hover {{ background: {c.hover}; }}
     QPushButton[quiet="true"]:focus, QToolButton[quiet="true"]:focus {{ border-color: {c.accent}; }}
 
+    QPushButton[row="true"] {{ padding: 2px 8px; color: {c.dim}; }}
+    QPushButton[row="true"]:hover, QPushButton[row="true"]:focus {{ color: {c.text}; }}
+    QPushButton[row="true"]:disabled {{ color: {c.line}; }}
+
     QPushButton[part] {{ border-radius: 0; margin: 0; padding: 4px 11px; border-right: none; }}
     QPushButton[part="first"] {{ border-top-left-radius: 6px; border-bottom-left-radius: 6px; }}
     QPushButton[part="last"] {{ border-top-right-radius: 6px; border-bottom-right-radius: 6px;

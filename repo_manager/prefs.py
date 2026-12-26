@@ -18,6 +18,7 @@ class RepoPrefs:
 
     order lists the remotes by priority, A first. ticked holds the remotes included in
     Sync. branch is None until the user picks one, which means "the checked-out branch".
+    collapsed shows the repo as a single line.
     """
 
     included: bool = True
@@ -25,6 +26,7 @@ class RepoPrefs:
     branch: str | None = None
     order: tuple[str, ...] = ()
     ticked: frozenset[str] = frozenset()
+    collapsed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +60,12 @@ def with_new_remote(prefs: RepoPrefs, name: str) -> RepoPrefs:
     """Return the choices with a just-added remote ticked and given the lowest priority."""
     order = (*(n for n in prefs.order if n != name), name)
     return replace(prefs, order=order, ticked=prefs.ticked | {name})
+
+
+def with_renamed_remote(prefs: RepoPrefs, old: str, new: str) -> RepoPrefs:
+    """Return the choices with a remote's new name in the old one's place."""
+    ticked = prefs.ticked - {old} | {new} if old in prefs.ticked else prefs.ticked
+    return replace(prefs, order=tuple(new if n == old else n for n in prefs.order), ticked=ticked)
 
 
 def with_tick(prefs: RepoPrefs, name: str, on: bool) -> RepoPrefs:
@@ -107,6 +115,7 @@ def to_json(settings: Settings) -> str:
             "branch": p.branch,
             "order": list(p.order),
             "ticked": sorted(p.ticked),
+            "collapsed": p.collapsed,
         }
         for path, p in sorted(settings.repos.items())
     }
@@ -130,6 +139,7 @@ def _repo_from(value: object) -> RepoPrefs:
         branch=branch if isinstance(branch, str) else None,
         order=order,
         ticked=frozenset(_names(raw.get("ticked"))) & frozenset(order),
+        collapsed=raw.get("collapsed") is True,
     )
 
 

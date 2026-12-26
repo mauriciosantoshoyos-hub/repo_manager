@@ -4,7 +4,8 @@ Commit text and file contents are never logged. A failure's reason is git's own 
 can name a remote's address or a file; logins are removed from it before it gets here.
 
 Events: app.start, app.stop, app.crash, settings.reset, settings.save_failed, scan.done,
-repo.read_failed, remote.unreachable, remote.added, remote.add_failed, sync.start, sync.repo,
+repo.read_failed, remote.unreachable, remote.added, remote.add_failed, remote.edited,
+remote.edit_failed, sync.start, sync.repo,
 log.rotated, log.cleaned, log.halted, log.resumed.
 """
 

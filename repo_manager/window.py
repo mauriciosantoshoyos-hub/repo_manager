@@ -44,12 +44,13 @@ from .prefs import (
     with_all_ticks,
     with_new_remote,
     with_priority,
+    with_renamed_remote,
     with_repo,
     with_tick,
 )
-from .read import add_remote, fetch_all, read_repo
+from .read import add_remote, edit_remote, fetch_all, read_repo
 from .scan import find_repos
-from .section import AddRemote, Section
+from .section import RemoteDialog, Section
 from .status import count, repo_light
 from .sync import sync_repo
 from .theme import DARK_LOOK, LIGHT_LOOK, lamp, palette, sized, style_sheet
@@ -190,6 +191,8 @@ class Window(QWidget):
         self._contacts: dict[Path, dict[str, Contact]] = {}
         self._asked: dict[Path, int] = {}
         self._shown: dict[Path, int] = {}
+        self._oldest: dict[Path, int] = {}
+        self._editing: frozenset[Path] = frozenset()
         self._generation = 0
         self._running = 0
         self._started = 0
@@ -294,6 +297,11 @@ class Window(QWidget):
         first.addSpacing(10)
         first.addLayout(self._tally)
         first.addStretch(1)
+        folds = (
+            self._button("Expand all", partial(self._fold_all, False), "Show every repo in full"),
+            self._button("Collapse all", partial(self._fold_all, True), "Show one line per repo"),
+        )
+        first.addWidget(joined(folds))
         for widget in (joined((smaller, normal, larger)), self._look, self._more_menu()):
             first.addWidget(widget)
         second.setSpacing(8)
@@ -480,7 +488,7 @@ class Window(QWidget):
 
     def _drop(self, path: Path) -> None:
         self._sections.pop(path).deleteLater()
-        for known in (self._states, self._contacts, self._asked, self._shown):
+        for known in (self._states, self._contacts, self._asked, self._shown, self._oldest):
             known.pop(path, None)
 
     def _add_section(self, path: Path, folder: Path) -> None:
@@ -492,6 +500,8 @@ class Window(QWidget):
         section.ticked.connect(lambda n, on: self._edit(path, lambda p: with_tick(p, n, on)))
         section.priority.connect(lambda n, at: self._edit(path, lambda p: with_priority(p, n, at)))
         section.branch.connect(partial(self._pick_branch, path))
+        section.collapsed.connect(lambda on: self._edit(path, lambda p: replace(p, collapsed=on)))
+        section.edit_clicked.connect(partial(self._ask_edit, path))
         section.add_clicked.connect(partial(self._ask_remote, path))
         self._sections[path] = section
         section.show_repo(None, self._prefs(path))
@@ -525,6 +535,9 @@ class Window(QWidget):
         """Show a reading, unless the repo is gone or something newer is already shown."""
         if path not in self._sections or not isinstance(result, Reading):
             return
+        # Work that overlapped an edit may hold the remote's old name or address.
+        if path in self._editing or ticket < self._oldest.get(path, 0):
+            return
         old = self._contacts.get(path, {})
         for name, contact in result.contacts.items():
             if not contact.ok and old.get(name) != contact:
@@ -532,6 +545,9 @@ class Window(QWidget):
                 self._log.warn("remote.unreachable", "A remote didn't answer", reason=reason)
         self._contacts[path] = {**old, **result.contacts}
         if ticket < self._shown.get(path, 0):
+            if result.contacts:
+                # A quick read overtook this check, so it was drawn without what we just learned.
+                self._read(path)
             return
         self._shown[path] = ticket
         if isinstance(result.state, GitFail):
@@ -577,6 +593,9 @@ class Window(QWidget):
     def _include_all(self, on: bool) -> None:
         self._edit_all(lambda prefs: replace(prefs, included=on))
 
+    def _fold_all(self, collapsed: bool) -> None:
+        self._edit_all(lambda prefs: replace(prefs, collapsed=collapsed))
+
     def _tick_all(self, on: bool) -> None:
         self._edit_all(lambda prefs: with_all_ticks(prefs, on))
 
@@ -592,7 +611,7 @@ class Window(QWidget):
         state = self._states.get(path)
         if not isinstance(state, RepoState):
             return
-        dialog = AddRemote(path.name, tuple(remote.name for remote in state.remotes), self)
+        dialog = RemoteDialog(path.name, tuple(remote.name for remote in state.remotes), self)
         if dialog.exec():
             self.add_remote(path, *dialog.answer())
 
@@ -610,6 +629,43 @@ class Window(QWidget):
         self._log.info("remote.added", "A remote was added")
         prefs = with_new_remote(self._prefs(path), name)
         self._change(with_repo(self._settings, str(path), prefs))
+        self._read(path)
+        self._refresh_repo(path)
+
+    def _ask_edit(self, path: Path, name: str) -> None:
+        state = self._states.get(path)
+        remotes = state.remotes if isinstance(state, RepoState) else ()
+        old = next((remote for remote in remotes if remote.name == name), None)
+        if old is None:
+            return
+        dialog = RemoteDialog(path.name, tuple(remote.name for remote in remotes), self, old)
+        if dialog.exec() and dialog.answer() != (old.name, old.address):
+            self.edit_remote(path, name, *dialog.answer())
+
+    def edit_remote(self, path: Path, old: str, name: str, url: str) -> None:
+        """Change a remote's name and address in its repo right away, then contact it."""
+        self._editing = self._editing | {path}
+        self._run(
+            partial(edit_remote, self._git, path, old, name, url),
+            partial(self._edited, path, old, name),
+        )
+
+    def _edited(self, path: Path, old: str, name: str, result: object) -> None:
+        self._editing = self._editing - {path}
+        if path not in self._sections:
+            return
+        self._oldest[path] = self._ticket(path)
+        if isinstance(result, GitFail):
+            self._log.warn("remote.edit_failed", "A remote wasn't changed", reason=result.message)
+            self._sections[path].show_result(f"Not changed: {result.message}", result.message)
+        else:
+            self._log.info("remote.edited", "A remote was changed")
+            self._sections[path].show_result("", "")
+            prefs = with_renamed_remote(self._prefs(path), old, name)
+            self._change(with_repo(self._settings, str(path), prefs))
+            # The last contact was with the old address, so it says nothing about the new one.
+            known = self._contacts.get(path, {})
+            self._contacts[path] = {n: c for n, c in known.items() if n not in (old, name)}
         self._read(path)
         self._refresh_repo(path)
 

@@ -18,7 +18,7 @@ from repo_manager.applog import (
     to_delete,
 )
 from repo_manager.files import load_settings, save_settings
-from repo_manager.git import git_environment, hide_login, run_git
+from repo_manager.git import git_environment, hide_login, run_git, with_login
 from repo_manager.model import Contact, GitFail, Light, RemoteState, RepoState, Winner
 from repo_manager.prefs import (
     RepoPrefs,
@@ -29,9 +29,17 @@ from repo_manager.prefs import (
     to_json,
     with_new_remote,
     with_priority,
+    with_renamed_remote,
     with_tick,
 )
-from repo_manager.read import add_remote, count_changes, fetch_all, read_repo, remote_problem
+from repo_manager.read import (
+    add_remote,
+    count_changes,
+    edit_remote,
+    fetch_all,
+    read_repo,
+    remote_problem,
+)
 from repo_manager.scan import find_repos
 from repo_manager.status import remote_light, repo_light
 
@@ -145,7 +153,7 @@ def test_prefs() -> None:
 
 
 def test_settings_round_trip(tmp_path: Path) -> None:
-    prefs = RepoPrefs(False, Winner.REMOTE, "dev", ("b", "a"), frozenset({"a"}))
+    prefs = RepoPrefs(False, Winner.REMOTE, "dev", ("b", "a"), frozenset({"a"}), True)
     settings = Settings("/x", 12, True, {"/x/r": prefs})
     path = tmp_path / "deep/settings.json"
     assert from_json(to_json(settings)) == settings
@@ -181,3 +189,46 @@ def test_log_rotates_and_halts(tmp_path: Path) -> None:
     assert broken.halted
     (tmp_path / "blocked").unlink()
     assert broken.clean() and not broken.halted
+
+
+def test_hidden_logins_stay_with_their_server() -> None:
+    saved = "https://me:tok@example.com/x.git"
+    assert with_login("https://•••@example.com/y.git", saved) == "https://me:tok@example.com/y.git"
+    assert with_login("https://•••@evil.com/x.git", saved) is None
+    assert with_login("https://•••@example.com/x", "git@example.com:x") is None
+    assert with_login("git@h:x", saved) == "git@h:x"
+    old = remote_with("https://•••@example.com/x.git")
+    assert remote_problem("r", "https://•••@example.com/y.git", ("r",), old) == ""
+    assert remote_problem("r", "https://•••@other.com/y.git", ("r",), old)
+    assert remote_problem("taken", "u", ("r", "taken"), old)
+
+
+def remote_with(address: str) -> RemoteState:
+    return RemoteState("r", address, None, True, 0, 0, address)
+
+
+def test_edit_remote(tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path, ("a", "b"), {"f": "0\n"})
+    saved = "https://me:tok@example.com/x.git"
+    g(repo, "remote", "set-url", "a", saved)
+    assert edit_remote(run_git, repo, "a", "a", "https://•••@example.com/y.git") is None
+    assert g(repo, "remote", "get-url", "a") == "https://me:tok@example.com/y.git"
+    assert isinstance(edit_remote(run_git, repo, "a", "b", "elsewhere"), GitFail)
+    assert g(repo, "remote", "get-url", "a") == "https://me:tok@example.com/y.git"
+    assert edit_remote(run_git, repo, "a", "c", "elsewhere") is None
+    assert g(repo, "remote").split() == ["b", "c"]
+    assert g(repo, "remote", "get-url", "c") == "elsewhere"
+    g(repo, "config", "remote.c.pushurl", "https://t@h/p")
+    assert state_of(repo).remotes[1].push_url == "https://•••@h/p"
+    g(repo, "config", "url.https://long.example/.insteadOf", "short:")
+    assert edit_remote(run_git, repo, "c", "c", "short:x") is None
+    state = state_of(repo).remotes[1]
+    assert (state.address, state.url) == ("short:x", "https://long.example/x")
+
+
+def test_rename_keeps_place_and_tick() -> None:
+    prefs = RepoPrefs(order=("a", "b"), ticked=frozenset({"a"}))
+    assert with_renamed_remote(prefs, "a", "z") == RepoPrefs(
+        order=("z", "b"), ticked=frozenset({"z"})
+    )
+    assert with_renamed_remote(prefs, "b", "z").ticked == {"a"}

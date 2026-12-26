@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .controls import AddNode, Choice, LongText, Text, Tick, joined
+from .controls import AddNode, Choice, Fold, LongText, Text, Tick, Title, joined
 from .model import GitFail, Light, RemoteState, RepoState, Winner
 from .prefs import RepoPrefs, priority_letter
 from .read import remote_problem
@@ -37,29 +37,34 @@ from .status import commit_text, remote_light, repo_light
 from .theme import lamp, sized, tip
 
 
-class AddRemote(QDialog):
-    """Asks for a new remote's name and address."""
+class RemoteDialog(QDialog):
+    """Asks for the name and address of a new remote, or changes those of an existing one."""
 
-    def __init__(self, repo: str, taken: tuple[str, ...], parent: QWidget) -> None:
+    def __init__(
+        self, repo: str, taken: tuple[str, ...], parent: QWidget, old: RemoteState | None = None
+    ) -> None:
         """Build the dialog.
 
         Args:
             repo: The repo's name, for the title.
             taken: Remote names already used in that repo.
             parent: The window it belongs to.
+            old: The remote to edit, or None to add one.
         """
         super().__init__(parent)
-        self.setWindowTitle(f"Add a remote to {repo}")
-        self._taken = taken
-        self.name = QLineEdit("" if "origin" in taken else "origin")
-        self.url = QLineEdit()
+        self.setWindowTitle(f"Edit {old.name} in {repo}" if old else f"Add a remote to {repo}")
+        self._taken, self._old = taken, old
+        self.name = QLineEdit(old.name if old else "" if "origin" in taken else "origin")
+        self.url = QLineEdit(old.address if old else "")
         self.url.setPlaceholderText("git@github.com:you/project.git")
         self.url.setMinimumWidth(420)
         self._problem = Text()
         self._problem.setWordWrap(True)
         self._buttons = QDialogButtonBox()
         self._buttons.addButton("Cancel", QDialogButtonBox.ButtonRole.RejectRole)
-        self._add = self._buttons.addButton("Add remote", QDialogButtonBox.ButtonRole.AcceptRole)
+        self._add = self._buttons.addButton(
+            "Save" if old else "Add remote", QDialogButtonBox.ButtonRole.AcceptRole
+        )
         self._add.setObjectName("sync")
         form = QFormLayout(self)
         form.setContentsMargins(20, 20, 20, 16)
@@ -67,6 +72,10 @@ class AddRemote(QDialog):
         form.setHorizontalSpacing(14)
         form.addRow("Name", self.name)
         form.addRow("Address", self.url)
+        if old is not None and old.push_url:
+            note = Text(f"Pushes go to {old.push_url}, and that stays as it is.", dim=True)
+            note.setWordWrap(True)
+            form.addRow(note)
         form.addRow(self._problem)
         form.addRow(self._buttons)
         self._buttons.accepted.connect(self.accept)
@@ -82,9 +91,9 @@ class AddRemote(QDialog):
         return self.name.text().strip(), full
 
     def _check(self) -> None:
-        problem = remote_problem(*self.answer(), self._taken)
+        problem = remote_problem(*self.answer(), self._taken, self._old)
         self._add.setEnabled(not problem)
-        started = bool(self.name.text() and self.url.text())
+        started = self._old is not None or bool(self.name.text() and self.url.text())
         self._problem.setText(problem if started else "")
 
 
@@ -101,6 +110,8 @@ class Section(QFrame):
     ticked = Signal(str, bool)
     priority = Signal(str, int)
     add_clicked = Signal()
+    edit_clicked = Signal(str)
+    collapsed = Signal(bool)
 
     _FIRST_REMOTE, _ADD, _RESULT = 2, 98, 99
 
@@ -119,8 +130,10 @@ class Section(QFrame):
         self._include = Tick()
         self._include.setToolTip("Include this repo in Sync")
         self._include.setAccessibleName(f"Include {name} in Sync")
-        self._lamp, self._status = QLabel(), Text("Reading…")
-        self._title = Text(name, selectable=True)
+        self._fold = Fold()
+        self._fold.setAccessibleName(f"Collapse {name}")
+        self._lamp, self._status, self._brief = QLabel(), Text("Reading…"), Text()
+        self._title = Title(name)
         self._branch = Choice()
         self._branch.setAccessibleName("Branch to sync")
         self._branch.setToolTip("The branch Sync works on")
@@ -135,34 +148,38 @@ class Section(QFrame):
         self._result.hide()
         self._add = AddNode(16, 20)
         self._grid = QGridLayout(self)
+        self._conflict = Text("On conflict keep", dim=True)
+        self._winner_switch = joined((self._local, self._remote))
         self._arrange(LongText(place, dim=True))
         self._connect()
 
     def _arrange(self, place: QWidget) -> None:
         grid = self._grid
-        grid.setContentsMargins(16, 14, 16, 12)
+        grid.setContentsMargins(10, 12, 16, 12)
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(5)
-        grid.setColumnStretch(3, 1)
+        grid.setColumnStretch(4, 1)
         head, under = QHBoxLayout(), QHBoxLayout()
         head.setSpacing(10)
         head.addWidget(self._title)
         head.addWidget(place, 1)
         head.addWidget(self._branch)
         head.addSpacing(8)
-        head.addWidget(Text("On conflict keep", dim=True))
-        head.addWidget(joined((self._local, self._remote)))
+        head.addWidget(self._conflict)
+        head.addWidget(self._winner_switch)
+        head.addWidget(self._brief)
         under.setSpacing(14)
         under.setContentsMargins(0, 0, 0, 4)
         under.addWidget(self._status)
         under.addWidget(self._commit, 1)
         left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        grid.addWidget(self._include, 0, 0)
-        grid.addWidget(self._lamp, 0, 1, left)
-        grid.addLayout(head, 0, 2, 1, 4)
-        grid.addLayout(under, 1, 2, 1, 4)
-        grid.addWidget(self._add, self._ADD, 1, 1, 3, left)
-        grid.addWidget(self._result, self._RESULT, 2, 1, 4)
+        grid.addWidget(self._fold, 0, 0)
+        grid.addWidget(self._include, 0, 1)
+        grid.addWidget(self._lamp, 0, 2, left)
+        grid.addLayout(head, 0, 3, 1, 5)
+        grid.addLayout(under, 1, 3, 1, 5)
+        grid.addWidget(self._add, self._ADD, 2, 1, 3, left)
+        grid.addWidget(self._result, self._RESULT, 3, 1, 5)
 
     def _connect(self) -> None:
         # "clicked" and "activated" fire only for the user, never when we fill things in.
@@ -171,6 +188,8 @@ class Section(QFrame):
         self._remote.clicked.connect(lambda: self.winner.emit(Winner.REMOTE))
         self._branch.activated.connect(lambda i: self.branch.emit(self._branch.itemData(i)))
         self._add.clicked.connect(self.add_clicked)
+        self._fold.clicked.connect(self.collapsed)
+        self._title.clicked.connect(lambda: self.collapsed.emit(not self._fold.isChecked()))
 
     def show_repo(self, state: RepoState | GitFail | None, prefs: RepoPrefs) -> None:
         """Show a repo as last read.
@@ -195,7 +214,26 @@ class Section(QFrame):
         else:
             self._show_light(Light.GREY, "Reading…")
         self.lock(self._locked)
+        self._set_fold(prefs.collapsed)
         self.update()
+
+    def _set_fold(self, collapsed: bool) -> None:
+        """Show only the repo's own line, or everything."""
+        self._fold.setChecked(collapsed)
+        self._fold.setToolTip("Expand" if collapsed else "Collapse")
+        details = (
+            self._conflict,
+            self._winner_switch,
+            self._status,
+            self._commit,
+            self._add,
+            *self._cells,
+        )
+        for widget in details:
+            widget.setVisible(not collapsed)
+        self._branch.setVisible(not collapsed and self._branch.count() > 0)
+        self._result.setVisible(not collapsed and bool(self._result.text()))
+        self._brief.setVisible(collapsed)
 
     def lock(self, locked: bool) -> None:
         """Stop or allow changes, keeping everything readable meanwhile.
@@ -208,14 +246,14 @@ class Section(QFrame):
         for widget in (self._branch, self._add, self._local, self._remote):
             widget.setEnabled(self._ready and not locked)
         for cell in self._cells:
-            if isinstance(cell, Tick | Choice):
+            if isinstance(cell, Tick | Choice | QPushButton):
                 cell.setEnabled(not locked)
 
     def show_result(self, text: str, details: str) -> None:
         """Show the outcome of the last sync or change; empty text hides it."""
         self._result.show_text(text)
         self._result.setToolTip(tip(details))
-        self._result.setVisible(bool(text))
+        self._result.setVisible(bool(text) and not self._fold.isChecked())
 
     def _fit_text(self) -> None:
         """Set everything whose size follows the text size."""
@@ -224,13 +262,13 @@ class Section(QFrame):
         self._status.setFont(sized(font, 0, QFont.Weight.Medium))
         stop, big = self._stop_size(), self._repo_size()
         self._add.set_shape(stop, self._indent())
-        self._grid.setColumnMinimumWidth(1, self._indent() + stop)
+        self._grid.setColumnMinimumWidth(2, self._indent() + stop)
         self._lamp.setFixedSize(big, big)
         # The same widths in every section keep the columns lined up down the page.
         metrics = QFontMetrics(font)
-        self._grid.setColumnMinimumWidth(2, metrics.averageCharWidth() * 13)
-        self._grid.setColumnMinimumWidth(4, metrics.horizontalAdvance("Doesn't have this branch"))
-        self._grid.setColumnMinimumWidth(5, metrics.horizontalAdvance("Priority B") + 36)
+        self._grid.setColumnMinimumWidth(3, metrics.averageCharWidth() * 13)
+        self._grid.setColumnMinimumWidth(5, metrics.horizontalAdvance("Doesn't have this branch"))
+        self._grid.setColumnMinimumWidth(7, metrics.horizontalAdvance("Priority B") + 36)
 
     def _stop_size(self) -> int:
         return max(14, round(QFontMetrics(QApplication.font()).height() * 0.95))
@@ -246,6 +284,7 @@ class Section(QFrame):
         self._lamp.setAccessibleName(f"{light.value}: {words}")
         self._lamp.setToolTip(tip(words))
         self._status.setText(words)
+        self._brief.setText(words)
 
     def _show_branches(self, state: RepoState) -> None:
         self._branch.clear()
@@ -253,7 +292,6 @@ class Section(QFrame):
             here = " (checked out)" if item.name == state.checked_out else ""
             self._branch.addItem(item.name + here, item.name)
         self._branch.setCurrentIndex(self._branch.findData(state.branch))
-        self._branch.setVisible(bool(state.branches))
         self._branch.updateGeometry()
         commits = {item.name: item.commit for item in state.branches}
         self._commit.show_text(commit_text(commits.get(state.branch or "")))
@@ -284,15 +322,21 @@ class Section(QFrame):
         for widget in (picture, status):
             widget.setToolTip(tip(why or words))
         address = LongText(remote.url, dim=True)
-        cells = (tick, picture, Text(name, dim=not on, selectable=True), address, status)
+        edit = QPushButton("Edit")
+        edit.setProperty("quiet", True)
+        edit.setProperty("row", True)
+        edit.setToolTip("Change this remote's name or address")
+        edit.setAccessibleName(f"Edit {name}")
+        edit.clicked.connect(lambda: self.edit_clicked.emit(name))
+        cells = (tick, picture, Text(name, dim=not on, selectable=True), address, status, edit)
         row = self._FIRST_REMOTE + place
-        for column, cell in enumerate(cells):
+        for column, cell in enumerate(cells, start=1):
             self._grid.addWidget(cell, row, column)
         self._cells = (*self._cells, *cells)
         self._stops = (*self._stops, (picture, on))
         if len(prefs.order) > 1:
             choice = self._priority_choice(name, place, len(prefs.order))
-            self._grid.addWidget(choice, row, 5)
+            self._grid.addWidget(choice, row, 7)
             self._cells = (*self._cells, choice)
 
     def _priority_choice(self, name: str, place: int, total: int) -> Choice:
@@ -307,6 +351,8 @@ class Section(QFrame):
     def paintEvent(self, event: QPaintEvent) -> None:
         """Draw the line from the repo to its remotes, behind everything else."""
         super().paintEvent(event)
+        if self._fold.isChecked():
+            return
         start = QRectF(self._lamp.geometry()).center()
         half = self._stop_size() / 2
         ends = [

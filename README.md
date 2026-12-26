@@ -46,6 +46,11 @@ If a merge can't be settled, nothing in that repo changes.
 With that branch checked out, `git reset --hard <restore point>` puts your copy back. It
 doesn't undo what was already pushed.
 
+## Changing remotes
+
+"Add remote" and "Edit" change the repo's own git settings right away. A login saved inside an
+address shows as `•••`; leave that part alone to keep it.
+
 ## Files
 
 - Choices: `~/.config/repo-manager/settings.json`

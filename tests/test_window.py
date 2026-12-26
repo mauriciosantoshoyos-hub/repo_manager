@@ -18,7 +18,7 @@ from repo_manager.files import load_settings
 from repo_manager.git import run_git
 from repo_manager.model import Light, RepoState, Winner
 from repo_manager.prefs import Settings
-from repo_manager.section import AddRemote
+from repo_manager.section import RemoteDialog
 from repo_manager.theme import app_icon, load_font
 from repo_manager.window import Window, tally
 
@@ -106,7 +106,7 @@ def test_choices_are_remembered(qtbot: QtBot, window: Window, tmp_path: Path) ->
 def test_add_remote(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
     repo = with_remotes(tmp_path / "home", ("origin",), {"f": "0\n"})
     opened(qtbot, window, repo)
-    dialog = AddRemote("work", ("origin",), window)
+    dialog = RemoteDialog("work", ("origin",), window)
     dialog.name.setText("origin")
     dialog.url.setText("x")
     assert not dialog._add.isEnabled()
@@ -177,3 +177,76 @@ def test_choices_are_locked_during_a_sync(qtbot: QtBot, window: Window, tmp_path
 def test_bundled_font_and_icon_load(qtbot: QtBot) -> None:
     assert QFontInfo(load_font()).family() == "Figtree"
     assert not app_icon().isNull()
+
+
+def test_edit_remote(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path / "home", ("origin", "lab"), {"f": "0\n"})
+    opened(qtbot, window, repo)
+    window._sections[repo].priority.emit("lab", 0)
+    window._sections[repo].ticked.emit("lab", True)
+    state = window._states[repo]
+    assert isinstance(state, RepoState)
+    old = next(r for r in state.remotes if r.name == "lab")
+    dialog = RemoteDialog("work", ("origin", "lab"), window, old)
+    assert dialog.answer() == ("lab", old.address) and dialog._add.isEnabled()
+    dialog.name.setText("origin")
+    assert not dialog._add.isEnabled()
+    dialog.name.setText("nas")
+    dialog.url.setText(str(bare(tmp_path / "nas.git")))
+    assert dialog._add.isEnabled()
+    window.edit_remote(repo, "lab", *dialog.answer())
+    window._read(repo)  # A read that overlaps the edit must not lose the choices.
+    idle(qtbot, window)
+    qtbot.wait(300)
+    prefs = window._prefs(repo)
+    assert (prefs.order, prefs.ticked) == (("nas", "origin"), frozenset({"nas", "origin"}))
+    assert g(repo, "remote", "get-url", "nas") == str(tmp_path / "nas.git")
+    assert {"nas", "Doesn't have this branch"} <= words_in(window, repo)
+    window.edit_remote(repo, "nas", "nas", str(tmp_path / "missing.git"))
+    idle(qtbot, window)
+    assert "Can't reach it" in words_in(window, repo)
+
+
+def test_edit_button_opens_the_right_remote(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path / "home", ("origin", "lab"), {"f": "0\n"})
+    opened(qtbot, window, repo)
+    asked: list[str] = []
+    window._sections[repo].edit_clicked.disconnect()
+    window._sections[repo].edit_clicked.connect(asked.append)
+    click(qtbot, window, "Edit", 1)
+    assert asked == ["lab"]
+
+
+def test_collapse(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    one, two = (with_remotes(home / name, ("origin",), {"f": "0\n"}) for name in ("a", "b"))
+    opened(qtbot, window, home)
+    tall = window._sections[one].height()
+    qtbot.mouseClick(window._sections[one]._title, Qt.MouseButton.LeftButton)  # type: ignore[no-untyped-call]  # pytest-qt
+    qtbot.wait(50)
+    assert window._sections[one].height() < tall / 2
+    assert words_in(window, one) - {"", "a/work"} == {"work", "Up to date"}
+    assert "origin" in words_in(window, two)
+    window.reread_all()
+    (one / "f").write_text("edit")
+    window.reread_all()
+    qtbot.waitUntil(lambda: "1 unsaved or untracked file" in words_in(window, one))
+    assert "origin" not in words_in(window, one)
+    click(qtbot, window, "Collapse all")
+    qtbot.wait(400)
+    saved = load_settings(tmp_path / "cfg/settings.json", datetime.now())
+    assert all(saved.repos[str(path)].collapsed for path in (one, two))
+    click(qtbot, window, "Expand all")
+    qtbot.wait(50)
+    assert "origin" in words_in(window, one) and window._sections[one].height() == tall
+
+
+def test_check_overtaken_by_a_quick_read_still_shows(
+    qtbot: QtBot, window: Window, tmp_path: Path
+) -> None:
+    repo = with_remotes(tmp_path / "home", ("origin",), {"f": "0\n"})
+    window.open_folder(repo)
+    qtbot.waitUntil(lambda: repo in window._sections, timeout=5000)
+    window._shown[repo] = window._ticket(repo)  # As if a later quick read was drawn first.
+    idle(qtbot, window)
+    qtbot.waitUntil(lambda: "Synced" in words_in(window, repo), timeout=5000)

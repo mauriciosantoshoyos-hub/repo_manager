@@ -16,6 +16,7 @@ from .model import GitFail
 LOCAL_TIMEOUT = 60.0
 NETWORK_TIMEOUT = 300.0
 
+MASK = "•••"
 _HTTP_LOGIN = re.compile(r"(?i)(https?://)[^/@\s]+@")
 
 
@@ -48,7 +49,31 @@ def hide_login(text: str) -> str:
     Args:
         text: An address, or a message that may contain addresses.
     """
-    return _HTTP_LOGIN.sub(r"\1•••@", text)
+    return _HTTP_LOGIN.sub(rf"\1{MASK}@", text)
+
+
+def _host(url: str) -> str:
+    """Return a web address up to its first slash, without the login."""
+    return _HTTP_LOGIN.sub(r"\1", url).lower().split("/")[2] if "://" in url else ""
+
+
+def with_login(typed: str, saved: str) -> str | None:
+    """Return an edited address with its hidden login put back.
+
+    Args:
+        typed: What the user left in the address box, perhaps with a hidden login in it.
+        saved: The remote's address before the edit; its login may be hidden too.
+
+    Returns:
+        The full address, or None when there is no saved login for the typed address. A login
+        is only ever kept for the server it was saved for.
+    """
+    if MASK not in typed:
+        return typed
+    login = re.match(r"(?i)https?://([^/@\s]+)@", saved)
+    if login is None or _host(typed) != _host(saved):
+        return None
+    return typed.replace(MASK, login[1], 1)
 
 
 def git_environment(base: Mapping[str, str], extra: Mapping[str, str]) -> dict[str, str]:

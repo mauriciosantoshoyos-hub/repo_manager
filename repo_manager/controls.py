@@ -7,10 +7,11 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QEnterEvent,
+    QMouseEvent,
     QPainter,
     QPaintEvent,
     QPalette,
@@ -50,6 +51,28 @@ class Text(QLabel):
             self.setProperty("dim", dim)
             self.style().unpolish(self)
             self.style().polish(self)
+
+
+class Title(Text):
+    """A repo's name; clicking it collapses or expands the repo."""
+
+    clicked = Signal()
+
+    def __init__(self, text: str) -> None:
+        """Show the name."""
+        super().__init__(text)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        """Take the press, so the release comes here too."""
+        event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        """Report a click that also ended on the name."""
+        if event.button() is Qt.MouseButton.LeftButton and self.rect().contains(
+            event.position().toPoint()
+        ):
+            self.clicked.emit()
 
 
 class LongText(Text):
@@ -152,6 +175,46 @@ class Choice(QComboBox):
         painter.setPen(pen)
         painter.drawPolyline(
             [QPointF(x - 3.5, y - 1.7), QPointF(x, y + 1.8), QPointF(x + 3.5, y - 1.7)]
+        )
+
+
+class Fold(QAbstractButton):
+    """A small arrow: down while a repo is open, right while it is collapsed."""
+
+    def __init__(self) -> None:
+        """Build an arrow for an open repo; checked means collapsed."""
+        super().__init__()
+        self.setCheckable(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def sizeHint(self) -> QSize:
+        """Return room enough to click easily."""
+        side = max(18, self.fontMetrics().height() + 2)
+        return QSize(side, side)
+
+    def enterEvent(self, event: QEnterEvent) -> None:
+        """Redraw in the brighter color while the mouse is over it."""
+        self.update()
+
+    def leaveEvent(self, event: QEvent) -> None:
+        """Go back to the quiet color."""
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        """Draw the arrow."""
+        lively = self.underMouse() or self.hasFocus()
+        pen = QPen(self.palette().color(_ROLE.Highlight if lively else _ROLE.PlaceholderText), 1.8)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(pen)
+        painter.translate(self.width() / 2, self.height() / 2)
+        if self.isChecked():
+            painter.rotate(-90)
+        reach = self.height() * 0.22
+        painter.drawPolyline(
+            [QPointF(-reach, -reach / 2), QPointF(0, reach / 2), QPointF(reach, -reach / 2)]
         )
 
 
