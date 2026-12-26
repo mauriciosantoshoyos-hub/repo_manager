@@ -47,6 +47,17 @@ If a merge can't be settled, nothing in that repo changes.
 With that branch checked out, `git reset --hard <restore point>` puts your copy back. It
 doesn't undo what was already pushed.
 
+## The small icons
+
+Beside a repo's name, a globe means a remote is public and a padlock means one is private; both
+mean some of each. Point at them to see which is which. "Public" means the server lets anyone
+read the repo without logging in. The app asks each server that, and never sends your login. No
+icon means it couldn't tell.
+
+Each remote shows its kind of server: GH GitHub, GT Gitea, FJ Forgejo, GL GitLab, BB Bitbucket, or
+a plain server or folder. To use pictures of your own, save them in
+`~/.config/repo-manager/icons/` as `github.png`, `gitea.png` and so on.
+
 ## Changing remotes
 
 "Add remote" and "Edit" change the repo's own git settings right away. A login saved inside an

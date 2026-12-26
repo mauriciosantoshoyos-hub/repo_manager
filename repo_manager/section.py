@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
@@ -30,9 +31,11 @@ from PySide6.QtWidgets import (
 )
 
 from .controls import AddNode, Choice, Fold, LongText, Text, Tick, Title, joined
+from .icons import host_icon, seen_icon
 from .model import GitFail, Light, RemoteState, RepoState, Winner
 from .prefs import RepoPrefs, priority_letter
 from .read import remote_problem
+from .server import Seen, Server, guess_host, parse_address, seen, seen_words
 from .status import commit_text, remote_light, repo_light
 from .theme import lamp, sized, tip
 
@@ -116,15 +119,18 @@ class Section(QFrame):
 
     _FIRST_REMOTE, _ADD, _RESULT = 2, 98, 99
 
-    def __init__(self, name: str, place: str) -> None:
+    def __init__(self, name: str, place: str, icons: Path) -> None:
         """Build an empty section.
 
         Args:
             name: The repo's name.
             place: Where it is, relative to the scanned folder.
+            icons: The folder for the user's own server pictures.
         """
         super().__init__()
         self.setObjectName("repo")
+        self._icons = icons
+        self._public, self._private = QLabel(), QLabel()
         self._stops: tuple[tuple[QLabel, bool], ...] = ()
         self._cells: tuple[QWidget, ...] = ()
         self._locked, self._can_sync, self._ready = False, False, False
@@ -163,10 +169,15 @@ class Section(QFrame):
         grid.setContentsMargins(10, 12, 16, 12)
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(5)
-        grid.setColumnStretch(4, 1)
+        grid.setColumnStretch(5, 1)
         head, under = QHBoxLayout(), QHBoxLayout()
         head.setSpacing(10)
         head.addWidget(self._title)
+        who = QHBoxLayout()
+        who.setSpacing(5)
+        who.addWidget(self._public)
+        who.addWidget(self._private)
+        head.addLayout(who)
         head.addWidget(place, 1)
         head.addWidget(self._branch)
         head.addSpacing(8)
@@ -183,10 +194,10 @@ class Section(QFrame):
         grid.addWidget(self._fold, 0, 0)
         grid.addWidget(self._include, 0, 1)
         grid.addWidget(self._lamp, 0, 2, left)
-        grid.addLayout(head, 0, 3, 1, 5)
-        grid.addLayout(under, 1, 3, 1, 5)
-        grid.addWidget(self._add, self._ADD, 2, 1, 3, left)
-        grid.addWidget(self._result, self._RESULT, 3, 1, 5)
+        grid.addLayout(head, 0, 3, 1, 6)
+        grid.addLayout(under, 1, 3, 1, 6)
+        grid.addWidget(self._add, self._ADD, 2, 1, 4, left)
+        grid.addWidget(self._result, self._RESULT, 3, 1, 6)
 
     def _connect(self) -> None:
         # "clicked" and "activated" fire only for the user, never when we fill things in.
@@ -199,14 +210,18 @@ class Section(QFrame):
         self._fold.clicked.connect(self.collapsed)
         self._title.clicked.connect(lambda: self.collapsed.emit(not self._fold.isChecked()))
 
-    def show_repo(self, state: RepoState | GitFail | None, prefs: RepoPrefs) -> None:
+    def show_repo(
+        self, state: RepoState | GitFail | None, prefs: RepoPrefs, servers: Mapping[str, Server]
+    ) -> None:
         """Show a repo as last read.
 
         Args:
             state: The repo, why it couldn't be read, or None while it is being read.
             prefs: The user's choices, already matched to the repo's remotes.
+            servers: What is known about each remote's server, by address.
         """
         self._fit_text()
+        self._show_seen(state.remotes if isinstance(state, RepoState) else (), servers)
         self._include.setChecked(prefs.included)
         self._title.set_dim(not prefs.included)
         self._local.setChecked(prefs.winner is Winner.LOCAL)
@@ -215,7 +230,7 @@ class Section(QFrame):
         if isinstance(state, RepoState):
             self._show_light(*repo_light(state, prefs.ticked))
             self._show_branches(state)
-            self._show_remotes(state.remotes, prefs)
+            self._show_remotes(state.remotes, prefs, servers)
         elif state is not None:
             self._show_light(Light.GREY, "Can't read this repo")
             self._commit.show_text(state.message)
@@ -276,9 +291,9 @@ class Section(QFrame):
         self._lamp.setFixedSize(big, big)
         # The same widths in every section keep the columns lined up down the page.
         metrics = QFontMetrics(font)
-        self._grid.setColumnMinimumWidth(3, metrics.averageCharWidth() * 13)
-        self._grid.setColumnMinimumWidth(5, metrics.horizontalAdvance("Doesn't have this branch"))
-        self._grid.setColumnMinimumWidth(7, metrics.horizontalAdvance("Priority B") + 36)
+        self._grid.setColumnMinimumWidth(4, metrics.averageCharWidth() * 13)
+        self._grid.setColumnMinimumWidth(6, metrics.horizontalAdvance("Doesn't have this branch"))
+        self._grid.setColumnMinimumWidth(8, metrics.horizontalAdvance("Priority B") + 36)
 
     def _stop_size(self) -> int:
         return max(14, round(QFontMetrics(QApplication.font()).height() * 0.95))
@@ -296,6 +311,16 @@ class Section(QFrame):
         self._status.setText(words)
         self._brief.setText(words)
 
+    def _show_seen(self, remotes: tuple[RemoteState, ...], servers: Mapping[str, Server]) -> None:
+        """Show a globe if any remote is public, and a padlock if any is private."""
+        found = {seen(remote, servers) for remote in remotes}
+        words = seen_words(remotes, servers)
+        for label, who in ((self._public, Seen.PUBLIC), (self._private, Seen.PRIVATE)):
+            label.setPixmap(seen_icon(who, self._stop_size(), self.palette()))
+            label.setAccessibleName(who.value)
+            label.setToolTip(tip(words))
+            label.setVisible(who in found)
+
     def _show_branches(self, state: RepoState) -> None:
         self._branch.clear()
         for item in state.branches:
@@ -306,7 +331,9 @@ class Section(QFrame):
         commits = {item.name: item.commit for item in state.branches}
         self._commit.show_text(commit_text(commits.get(state.branch or "")))
 
-    def _show_remotes(self, remotes: tuple[RemoteState, ...], prefs: RepoPrefs) -> None:
+    def _show_remotes(
+        self, remotes: tuple[RemoteState, ...], prefs: RepoPrefs, servers: Mapping[str, Server]
+    ) -> None:
         for old in self._cells:
             self._grid.removeWidget(old)
             old.hide()
@@ -314,9 +341,11 @@ class Section(QFrame):
         self._cells, self._stops = (), ()
         by_name = {remote.name: remote for remote in remotes}
         for place, name in enumerate(n for n in prefs.order if n in by_name):
-            self._add_row(place, by_name[name], prefs)
+            self._add_row(place, by_name[name], prefs, servers)
 
-    def _add_row(self, place: int, remote: RemoteState, prefs: RepoPrefs) -> None:
+    def _add_row(
+        self, place: int, remote: RemoteState, prefs: RepoPrefs, servers: Mapping[str, Server]
+    ) -> None:
         name, on = remote.name, remote.name in prefs.ticked
         tick = Tick()
         tick.setChecked(on)
@@ -338,7 +367,9 @@ class Section(QFrame):
         edit.setToolTip("Change this remote's name or address")
         edit.setAccessibleName(f"Edit {name}")
         edit.clicked.connect(lambda: self.edit_clicked.emit(name))
-        cells = (tick, picture, Text(name, dim=not on, selectable=True), address, status, edit)
+        title = Text(name, dim=not on, selectable=True)
+        badge = self._badge(remote, servers)
+        cells = (tick, picture, badge, title, address, status, edit)
         row = self._FIRST_REMOTE + place
         for column, cell in enumerate(cells, start=1):
             self._grid.addWidget(cell, row, column)
@@ -346,8 +377,19 @@ class Section(QFrame):
         self._stops = (*self._stops, (picture, on))
         if len(prefs.order) > 1:
             choice = self._priority_choice(name, place, len(prefs.order))
-            self._grid.addWidget(choice, row, 7)
+            self._grid.addWidget(choice, row, 8)
             self._cells = (*self._cells, choice)
+
+    def _badge(self, remote: RemoteState, servers: Mapping[str, Server]) -> QLabel:
+        """Return the picture for the kind of server a remote is on."""
+        host = servers.get(remote.url, Server(guess_host(parse_address(remote.url)))).host
+        who = seen(remote, servers)
+        words = f"{host.value}, {who.value}" if who else host.value
+        badge = QLabel()
+        badge.setPixmap(host_icon(host, self._stop_size() + 2, self.palette(), self._icons))
+        badge.setToolTip(words)
+        badge.setAccessibleName(words)
+        return badge
 
     def _priority_choice(self, name: str, place: int, total: int) -> Choice:
         choice = Choice()

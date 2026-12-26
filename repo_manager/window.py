@@ -51,11 +51,13 @@ from .prefs import (
 from .read import add_remote, edit_remote, fetch_all, read_repo
 from .scan import find_repos
 from .section import RemoteDialog, Section
+from .server import Server
 from .status import count, repo_light
 from .sync import sync_repo
 from .theme import DARK_LOOK, LIGHT_LOOK, lamp, palette, sized, style_sheet
 
 HELPERS = 6
+LOOKERS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,7 +170,14 @@ class Bridge(QObject):
 class Window(QWidget):
     """The whole app window."""
 
-    def __init__(self, git: Git, settings: Settings, settings_path: Path, log: Log) -> None:
+    def __init__(
+        self,
+        git: Git,
+        settings: Settings,
+        settings_path: Path,
+        log: Log,
+        find_server: Callable[[str], Server],
+    ) -> None:
         """Build the window; call open_folder to fill it.
 
         Args:
@@ -176,14 +185,20 @@ class Window(QWidget):
             settings: The remembered choices.
             settings_path: Where to save them.
             log: The app's log.
+            find_server: Finds out about the server behind a remote's address.
         """
         # Set first, because a window keeps the text size it was made with.
         _set_text_size(settings.font)
         super().__init__()
         self.setWindowTitle("Repo Manager")
         self._git, self._log, self._settings_path = git, log, settings_path
+        self._find_server = find_server
         self._settings = settings
         self._helpers = ThreadPoolExecutor(HELPERS, thread_name_prefix="git")
+        # Kept apart so a slow server never holds up a sync.
+        self._lookers = ThreadPoolExecutor(LOOKERS, thread_name_prefix="web")
+        self._servers: dict[str, Server] = {}
+        self._looked: frozenset[str] = frozenset()
         self._bridge = Bridge()
         self._bridge.finished.connect(self._deliver)
         self._sections: dict[Path, Section] = {}
@@ -440,6 +455,7 @@ class Window(QWidget):
         self._change(replace(self._settings, folder=str(folder)))
         self._show_folder(str(folder))
         self._generation += 1
+        self._looked = frozenset()
         self._message.setText("" if self._sections else "Looking for repos…")
         self._run(partial(find_repos, folder), partial(self._found, folder, self._generation))
 
@@ -500,7 +516,8 @@ class Window(QWidget):
     def _add_section(self, path: Path, folder: Path) -> None:
         inside = path != folder
         place = str(path.relative_to(folder)) if inside else str(path)
-        section = Section(path.name, "" if place == path.name else place)
+        icons = self._settings_path.parent / "icons"
+        section = Section(path.name, "" if place == path.name else place, icons)
         section.included.connect(lambda on: self._edit(path, lambda p: replace(p, included=on)))
         section.winner.connect(lambda side: self._edit(path, lambda p: replace(p, winner=side)))
         section.ticked.connect(lambda n, on: self._edit(path, lambda p: with_tick(p, n, on)))
@@ -511,7 +528,7 @@ class Window(QWidget):
         section.sync_clicked.connect(lambda: self._sync_repos((path,)))
         section.add_clicked.connect(partial(self._ask_remote, path))
         self._sections[path] = section
-        section.show_repo(None, self._prefs(path))
+        section.show_repo(None, self._prefs(path), self._servers)
 
     def _ticket(self, path: Path) -> int:
         """Return the next number for work on a repo, so late answers can be told apart."""
@@ -573,9 +590,35 @@ class Window(QWidget):
         if self._states.get(path) != state or self._prefs(path) != prefs:
             self._states[path] = state
             self._draw(path)
+        if result.contacts and isinstance(state, RepoState):
+            self._look_up(tuple(remote.url for remote in state.remotes))
+
+    def _look_up(self, urls: tuple[str, ...]) -> None:
+        """Find out about the servers behind some addresses, once per scan."""
+        for url in urls:
+            if url in self._looked:
+                continue
+            self._looked = self._looked | {url}
+            self._lookers.submit(self._find_server, url).add_done_callback(
+                partial(self._send_server, url)
+            )
+
+    def _send_server(self, url: str, done: Future[Server]) -> None:
+        """Pass a finished lookup from its own thread to the window's thread."""
+        self._bridge.finished.emit(partial(self._know_server, url), done)
+
+    def _know_server(self, url: str, done: Future[Server]) -> None:
+        """Remember what a lookup found and redraw the repos it is about."""
+        found = done.result()
+        if self._servers.get(url) == found:
+            return
+        self._servers[url] = found
+        for path, state in self._states.items():
+            if isinstance(state, RepoState) and url in {remote.url for remote in state.remotes}:
+                self._draw(path)
 
     def _draw(self, path: Path) -> None:
-        self._sections[path].show_repo(self._states.get(path), self._prefs(path))
+        self._sections[path].show_repo(self._states.get(path), self._prefs(path), self._servers)
         self._show_tally()
 
     # The user's choices
@@ -803,4 +846,5 @@ class Window(QWidget):
 
     def finish(self) -> None:
         """Drop waiting work, but let a running sync end so no push is cut off."""
+        self._lookers.shutdown(wait=False, cancel_futures=True)
         self._helpers.shutdown(wait=self.syncing, cancel_futures=not self.syncing)

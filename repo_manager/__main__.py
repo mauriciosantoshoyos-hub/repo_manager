@@ -7,6 +7,7 @@ import re
 import sys
 import traceback
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from types import TracebackType
 
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from .applog import Limits, Log, LogFile
 from .files import load_settings, log_folder, settings_file
 from .git import run_git
+from .server import look_up, ssh_name, web_get
 from .theme import app_icon, load_font
 from .window import Window
 
@@ -77,7 +79,9 @@ def main() -> None:
     if not lock.tryLock(100):
         QMessageBox.information(None, "Repo Manager", "Repo Manager is already open.")
         sys.exit(1)
-    window = Window(run_git, load_settings(settings_path, datetime.now()), settings_path, log)
+    find_server = partial(look_up, get=web_get, resolve=ssh_name)
+    settings = load_settings(settings_path, datetime.now())
+    window = Window(run_git, settings, settings_path, log, find_server)
     geometry = QSettings().value("window")
     if not (isinstance(geometry, QByteArray) and window.restoreGeometry(geometry)):
         window.resize(980, 720)

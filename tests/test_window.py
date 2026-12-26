@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFontInfo
+from PySide6.QtGui import QColor, QFontInfo, QPixmap
 from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QPushButton
 from pytestqt.qtbot import QtBot
 
@@ -16,9 +16,11 @@ from repo_manager.__main__ import git_problem
 from repo_manager.applog import Limits, Log, LogFile
 from repo_manager.files import load_settings
 from repo_manager.git import run_git
+from repo_manager.icons import host_icon
 from repo_manager.model import Light, RepoState, Winner
 from repo_manager.prefs import Settings
 from repo_manager.section import RemoteDialog
+from repo_manager.server import Access, Host, Server
 from repo_manager.theme import app_icon, load_font
 from repo_manager.window import Window, tally
 
@@ -27,12 +29,12 @@ from .helpers import bare, g, new_repo, remote_edit, save, with_remotes
 
 @pytest.fixture
 def window(qtbot: QtBot, tmp_path: Path) -> Iterator[Window]:
-    made = Window(
-        run_git,
-        Settings(),
-        tmp_path / "cfg/settings.json",
-        Log(LogFile(tmp_path / "log", Limits())),
-    )
+    log = Log(LogFile(tmp_path / "log", Limits()))
+
+    def find_server(url: str) -> Server:
+        return Server(Host.GITEA, Access.LOGIN if "lab" in url else Access.OPEN)
+
+    made = Window(run_git, Settings(), tmp_path / "cfg/settings.json", log, find_server)
     qtbot.addWidget(made)
     made.show()
     yield made
@@ -275,3 +277,27 @@ def test_sync_one_repo(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
     assert g(home / "b/origin.git", "rev-parse", "main") == before
     assert "Pushed to origin" in window._report.toPlainText()
     assert not window._prefs(one).included
+
+
+def test_shows_who_can_read_a_repo(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path / "home", ("origin", "lab"), {"f": "0\n"})
+    opened(qtbot, window, repo)
+    section = window._sections[repo]
+    qtbot.waitUntil(lambda: section._public.isVisible() and section._private.isVisible())
+    assert "lab is private\norigin is public" in section._public.toolTip()
+    tips = {label.toolTip() for label in section.findChildren(QLabel) if label.isVisible()}
+    assert {"Gitea, public", "Gitea, private"} <= tips
+    window._fold_all(True)
+    qtbot.wait(50)
+    assert section._public.isVisible() and section._private.isVisible()
+
+
+def test_own_server_picture_is_used(qtbot: QtBot, tmp_path: Path) -> None:
+    drawn = host_icon(Host.GITHUB, 16, QApplication.palette(), tmp_path)
+    red = QPixmap(64, 64)
+    red.fill(QColor("#ff0000"))
+    red.save(str(tmp_path / "github.png"))
+    own = host_icon(Host.GITHUB, 16, QApplication.palette(), tmp_path)
+    assert own.width() == drawn.width()
+    assert own.toImage().pixelColor(8, 8) == QColor("#ff0000")
+    assert drawn.toImage().pixelColor(8, 1) != QColor("#ff0000")
