@@ -291,8 +291,8 @@ def test_one_icon_per_remote(qtbot: QtBot, window: Window, tmp_path: Path) -> No
         return [mark.accessibleName() for mark in section._marks if mark.isVisible()]
 
     wanted = [
-        "origin: Gitea, public",
         "lab: Gitea, private (not in Sync)",
+        "origin: Gitea, public",
         "two: Gitea, public (not in Sync)",
     ]
     qtbot.waitUntil(lambda: shown() == wanted, timeout=5000)
@@ -302,7 +302,8 @@ def test_one_icon_per_remote(qtbot: QtBot, window: Window, tmp_path: Path) -> No
     section.priority.emit("two", 0)
     section.ticked.emit("two", True)
     qtbot.wait(50)
-    assert shown()[0] == "two: Gitea, public"
+    # The order is by name, whatever the priorities are.
+    assert shown() == [*wanted[:2], "two: Gitea, public"]
 
 
 def test_own_server_picture_is_used(qtbot: QtBot, tmp_path: Path) -> None:
@@ -418,7 +419,7 @@ def test_remote_names_line_up_in_the_title_line(
         return [(mark.x(), mark.x() + name.x()) for mark, name in parts]
 
     shown = [name.text() for name in window._sections[repos["b"]]._names]
-    assert shown == ["origin", "github", "nas"]
+    assert shown == ["github", "nas", "origin"]
     assert places("a") == places("b")[:2] and places("c") == places("d") == places("b")[:1]
     assert len({window._sections[path]._title.x() for path in repos.values()}) == 1
     assert window._sections[repos["d"]]._names[0].text().endswith("…")

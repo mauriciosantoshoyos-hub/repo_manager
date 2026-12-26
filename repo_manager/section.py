@@ -110,7 +110,7 @@ def slot_widths(rows: Iterable[Sequence[int]]) -> tuple[int, ...]:
     """Return the width each place needs so that names line up down the page.
 
     Args:
-        rows: For each repo, the widths of its remotes' names, priority A first.
+        rows: For each repo, the widths of its remotes' names, left to right.
     """
     return tuple(max(widths) for widths in zip_longest(*rows, fillvalue=0))
 
@@ -317,7 +317,7 @@ class Section(QFrame):
         self._grid.setColumnMinimumWidth(8, metrics.horizontalAdvance("Priority B") + 36)
 
     def name_widths(self) -> tuple[int, ...]:
-        """Return how wide each remote's name is in the title line, priority A first."""
+        """Return how wide each remote's name is in the title line, left to right."""
         metrics = QFontMetrics(QApplication.font())
         return tuple(metrics.horizontalAdvance(name.text()) + 2 for name in self._names)
 
@@ -325,7 +325,7 @@ class Section(QFrame):
         """Keep the same room for remotes as every other repo, so everything lines up.
 
         Args:
-            slots: The widest name on screen in each place, priority A first.
+            slots: The widest name on screen in each place, left to right.
         """
         self._slots = slots
         for name, width in zip(self._names, slots, strict=False):
@@ -378,13 +378,13 @@ class Section(QFrame):
     def _show_marks(
         self, remotes: tuple[RemoteState, ...], prefs: RepoPrefs, servers: Mapping[str, Server]
     ) -> None:
-        """Show one small icon per remote beside the repo's name, priority A first."""
+        """Show one small icon per remote beside the repo's name, in alphabetical order."""
         for old in self._marks:
             self._marks_row.removeWidget(old)
             old.hide()
             old.deleteLater()
-        by_name = {remote.name: remote for remote in remotes}
-        shown = tuple(by_name[name] for name in prefs.order if name in by_name)
+        # By name, not priority, so the same remotes read the same way in every repo.
+        shown = tuple(sorted(remotes, key=lambda r: (r.name.casefold(), r.name)))
         self._names = tuple(self._short_name(r.name, r.name in prefs.ticked) for r in shown)
         self._marks = tuple(
             self._mark(remote, remote.name in prefs.ticked, servers, name)
