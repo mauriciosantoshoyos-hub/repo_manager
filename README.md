@@ -3,15 +3,31 @@
 Finds the git repos in a folder (up to three levels down), shows how each one stands, and
 syncs them all with one button.
 
-## Run
+## Start it with `start.scm`
+
+`start.scm` is the start script. It updates Repo Manager, has Guix fetch what the app needs,
+and opens it.
+
+First time, download the project:
 
 ```
-guile start.scm ~/projects
+git clone https://github.com/mauriciosantoshoyos-hub/repo_manager.git ~/src/repo_manager
 ```
 
-This gets the latest version and starts it, with Guix supplying what it needs. Leave the folder
-out to reopen the last one. To install it instead: `guix package -f guix.scm`. Without Guix:
-`pip install PySide6`, then `python -m repo_manager ~/projects`. It needs git 2.40 or newer.
+Then start it, with your own folder in place of `~/projects`:
+
+```
+guile ~/src/repo_manager/start.scm ~/projects
+```
+
+Leave the folder out to reopen the last one. If `guile` isn't found, put `guix shell guile --`
+in front of the command.
+
+### Other ways
+
+- Install it as a Guix package: `guix package -f guix.scm`, then run `repo-manager`.
+- Without Guix: `pip install PySide6`, then `python -m repo_manager ~/projects`. This needs
+  git 2.40 or newer.
 
 ## What Sync does
 
