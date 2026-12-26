@@ -20,6 +20,7 @@ from repo_manager.git import run_git
 from repo_manager.help import HelpPage, _stage
 from repo_manager.helptext import parse_help
 from repo_manager.icons import host_icon
+from repo_manager.listing import Column, Order
 from repo_manager.model import Light, RepoState, Winner
 from repo_manager.prefs import Settings
 from repo_manager.section import RemoteDialog
@@ -534,3 +535,111 @@ def test_unreachable_remote_and_broken_repo_link_to_help(
     assert [link.text() for link in links] == ["Can't reach it"]
     links[0].clicked.emit()
     assert asked == ["not-found"]
+
+
+def three(folder: Path) -> tuple[Path, Path, Path]:
+    """Make a repo that is synced, one with work to push, and one with an unsaved file."""
+    made = [with_remotes(folder / name, ("origin",), {"f": "0\n"}) for name in "abc"]
+    save(made[1], "mine", {"f": "1\n"})
+    (made[2] / "new").write_text("x")
+    return made[0], made[1], made[2]
+
+
+def on_screen(window: Window) -> list[Path]:
+    """Return the repos that can be seen, from top to bottom."""
+    shown = [(s.y(), path) for path, s in window._sections.items() if s.isVisible()]
+    return [path for _, path in sorted(shown)]
+
+
+def test_sort_by_clicking_titles(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    one, two, three_ = three(tmp_path / "home")
+    opened(qtbot, window, tmp_path / "home")
+    titles = window._columns._titles
+
+    def after_click(column: Column) -> list[Path]:
+        qtbot.mouseClick(titles[column], Qt.MouseButton.LeftButton)  # type: ignore[no-untyped-call]  # pytest-qt
+        qtbot.wait(50)
+        return on_screen(window)
+
+    assert on_screen(window) == [one, two, three_]
+    assert after_click(Column.STATUS) == [three_, two, one]
+    assert after_click(Column.STATUS) == [one, two, three_]
+    qtbot.wait(400)
+    saved = load_settings(tmp_path / "cfg/settings.json", datetime.now())
+    assert saved.order == Order(Column.STATUS, True)
+    # A choice made on a row must not pull it out from under the mouse.
+    after_click(Column.CONFLICTS)
+    window._sections[one].winner.emit(Winner.REMOTE)
+    qtbot.wait(50)
+    assert on_screen(window) == [one, two, three_]
+
+
+def test_titles_sit_on_their_columns(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    one, *_ = three(tmp_path / "home")
+    opened(qtbot, window, tmp_path / "home")
+    # Tall enough that no scroll bar comes or goes, which would change the width.
+    window.resize(1100, 1000)
+    qtbot.wait(50)
+    titles, section = window._columns._titles, window._sections[one]
+    opened_places = {column: title.x() for column, title in titles.items()}
+    window._fold_all(True)
+    qtbot.wait(100)
+    assert {column: title.x() for column, title in titles.items()} == opened_places
+    for step in (0, 3):
+        window._change_font(step)
+        qtbot.wait(100)
+        assert titles[Column.NAME].x() == section._title.x()
+        assert titles[Column.STATUS].x() == section._brief.x()
+        assert titles[Column.REMOTES].x() == section._marks[0].x()
+        ends = titles[Column.CONFLICTS].geometry().right(), section._winner_mark.geometry().right()
+        assert abs(ends[0] - ends[1]) <= 1
+    window.resize(window.minimumSizeHint())
+    window._fold_all(False)
+    qtbot.wait(100)
+    window._scroll.horizontalScrollBar().setValue(30)
+    moved = window._scroll.horizontalScrollBar().value()
+    assert titles[Column.NAME].x() == section._title.x() - moved
+
+
+def test_filter_shows_less_and_limits_the_big_buttons(
+    qtbot: QtBot, window: Window, tmp_path: Path
+) -> None:
+    one, two, three_ = three(tmp_path / "home")
+    save(one, "mine", {"f": "2\n"})
+    opened(qtbot, window, tmp_path / "home")
+    before = g(tmp_path / "home/a/origin.git", "rev-parse", "main")
+    window._start_filter()
+    assert window._top.filter.hasFocus()
+    window._top.filter.setText("b/ NOT synced")
+    qtbot.wait(50)
+    assert on_screen(window) == [two]
+    assert window._sync.text() == "Sync shown"
+    assert window._progress.text() == "1 of 3 shown"
+    click(qtbot, window, "All Remote")
+    qtbot.mouseClick(window._sync, Qt.MouseButton.LeftButton)  # type: ignore[no-untyped-call]  # pytest-qt
+    # It stays in sight while it syncs, although it stops matching part of the way through.
+    assert on_screen(window) == [two]
+    idle(qtbot, window)
+    assert g(tmp_path / "home/a/origin.git", "rev-parse", "main") == before
+    assert g(tmp_path / "home/b/origin.git", "rev-parse", "main") == g(two, "rev-parse", "main")
+    assert [window._prefs(p).winner for p in (one, two)] == [Winner.LOCAL, Winner.REMOTE]
+    assert on_screen(window) == [] and "No repo matches" in window._message.text()
+    qtbot.keyClick(window._top.filter, Qt.Key.Key_Escape)  # type: ignore[no-untyped-call]  # pytest-qt
+    qtbot.wait(50)
+    assert on_screen(window) == [one, two, three_]
+    assert window._sync.text() == "Sync" and window._progress.text() == ""
+    window._top.filter.setText("gitea public")
+    qtbot.waitUntil(lambda: on_screen(window) == [one, two, three_], timeout=5000)
+
+
+def test_another_folder_while_sorted_and_filtered(
+    qtbot: QtBot, window: Window, tmp_path: Path
+) -> None:
+    three(tmp_path / "home")
+    opened(qtbot, window, tmp_path / "home")
+    other = with_remotes(tmp_path / "else/z", ("origin",), {"f": "0\n"})
+    window.open_folder(tmp_path / "else")
+    window._top.filter.setText("z")
+    window._sort(Column.STATUS)
+    idle(qtbot, window)
+    assert on_screen(window) == [other]

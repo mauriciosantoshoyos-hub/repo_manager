@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from PySide6.QtCore import Signal
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -18,8 +18,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .controls import LongText, Text, joined
+from .controls import ColumnTitle, FilterBox, LongText, Text, joined
+from .listing import Column, Order
 from .model import Light, Winner
+from .section import Columns
 from .status import count
 from .theme import lamp, sized
 
@@ -70,6 +72,11 @@ class TopBar(QFrame):
         )
         self._sizes = joined(sizes)
         self.folder = LongText()
+        self.filter = FilterBox()
+        self.filter.setPlaceholderText("Filter repos")
+        self.filter.setToolTip("Show only repos with these words (Ctrl+F). Esc clears it.")
+        self.filter.setAccessibleName("Filter repos")
+        self.filter.setClearButtonEnabled(True)
         folds = (
             _button("Expand all", "Show every repo in full"),
             _button("Collapse all", "Show one line per repo"),
@@ -100,6 +107,7 @@ class TopBar(QFrame):
         second.setContentsMargins(0, 0, 0, 0)
         second.setSpacing(8)
         second.addWidget(self.folder, 1)
+        second.addWidget(self.filter)
         for widget in (self._folds, self.choose, self.refresh):
             second.addWidget(widget)
         column = QVBoxLayout(self)
@@ -136,6 +144,7 @@ class TopBar(QFrame):
     def fit(self, font: QFont, dark: bool) -> None:
         """Follow the text size and say which look the button switches to."""
         self._title.setFont(sized(font, 5, QFont.Weight.DemiBold))
+        self.filter.setFixedWidth(QFontMetrics(font).averageCharWidth() * 26)
         self.look.setText("Light look" if dark else "Dark look")
         self.look.setToolTip(f"Switch to the {'light' if dark else 'dark'} look")
 
@@ -148,10 +157,55 @@ class TopBar(QFrame):
             "look": self.look,
             "logs": self.logs,
             "folder": self.folder,
+            "filter": self.filter,
             "folds": self._folds,
             "choose": self.choose,
             "refresh": self.refresh,
         }
+
+
+class ColumnBar(QFrame):
+    """The column titles above the list. They follow the columns of the sections below."""
+
+    clicked = Signal(object)
+
+    def __init__(self) -> None:
+        """Build the titles; place puts them where the columns are."""
+        super().__init__()
+        self.setObjectName("columns")
+        self._titles = {column: ColumnTitle(column.value) for column in Column}
+        for column, title in self._titles.items():
+            title.setParent(self)
+            title.clicked.connect(lambda _=False, which=column: self.clicked.emit(which))
+
+    def show_order(self, order: Order) -> None:
+        """Mark the column that the list is sorted by."""
+        for column, title in self._titles.items():
+            title.set_sorted(column is order.column, order.backwards)
+
+    def fit(self, font: QFont) -> None:
+        """Follow the text size."""
+        for title in self._titles.values():
+            title.setFont(sized(font, -1, QFont.Weight.Medium))
+            title.resize(title.sizeHint())
+        self.setFixedHeight(next(iter(self._titles.values())).height() + 1)
+
+    def place(self, columns: Columns, scrolled: int) -> None:
+        """Line the titles up with the columns.
+
+        Args:
+            columns: Where the columns are in every section.
+            scrolled: How far the list is scrolled sideways.
+        """
+        conflicts = self._titles[Column.CONFLICTS]
+        lefts = {
+            Column.REMOTES: columns.remotes,
+            Column.NAME: columns.name,
+            Column.CONFLICTS: columns.conflicts_end - conflicts.width(),
+            Column.STATUS: columns.status,
+        }
+        for column, left in lefts.items():
+            self._titles[column].move(left - scrolled, 0)
 
 
 class BottomBar(QFrame):
@@ -166,9 +220,9 @@ class BottomBar(QFrame):
         super().__init__()
         self.setObjectName("bar")
         self.sync = QPushButton("Sync")
-        self.sync.setToolTip("Pull, merge and push every ticked repo")
         self.sync.setObjectName("sync")
         self.progress = Text(dim=True)
+        self.show_filtered(False)
         repos = (_button("All", "Tick every repo"), _button("None", "Untick every repo"))
         remotes = (_button("All", "Tick every remote"), _button("None", "Untick every remote"))
         sides = (
@@ -202,6 +256,12 @@ class BottomBar(QFrame):
             button.clicked.connect(lambda _=False, yes=on: self.ticked.emit(yes))
         for button, side in zip(sides, (Winner.LOCAL, Winner.REMOTE), strict=True):
             button.clicked.connect(lambda _=False, which=side: self.winner.emit(which))
+
+    def show_filtered(self, on: bool) -> None:
+        """Say whether the buttons work on every repo, or only on those the filter shows."""
+        which = "ticked repo that is shown" if on else "ticked repo"
+        self.sync.setText("Sync shown" if on else "Sync")
+        self.sync.setToolTip(f"Pull, merge and push every {which}")
 
     def fit(self, font: QFont) -> None:
         """Follow the text size."""

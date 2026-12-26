@@ -11,6 +11,7 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QEnterEvent,
+    QKeyEvent,
     QMouseEvent,
     QPainter,
     QPaintEvent,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QSizePolicy,
     QWidget,
@@ -225,6 +227,66 @@ class Fold(QAbstractButton):
         painter.drawPolyline(
             [QPointF(-reach, -reach / 2), QPointF(0, reach / 2), QPointF(reach, -reach / 2)]
         )
+
+
+class FilterBox(QLineEdit):
+    """A search box that Esc clears."""
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        """Clear the box on Esc, and type as usual otherwise."""
+        if event.key() == Qt.Key.Key_Escape:
+            self.clear()
+        else:
+            super().keyPressEvent(event)
+
+
+class ColumnTitle(QAbstractButton):
+    """A column's title; clicking it sorts by that column. An arrow marks the current one."""
+
+    def __init__(self, text: str) -> None:
+        """Show the title, not sorted yet."""
+        super().__init__()
+        self.setText(text)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._sorted, self._backwards = False, False
+
+    def set_sorted(self, on: bool, backwards: bool) -> None:
+        """Show or hide the arrow, which points up for A to Z and down for Z to A."""
+        self._sorted, self._backwards = on, backwards
+        way = "reversed" if backwards else "in order"
+        self.setAccessibleName(f"{self.text()}, sorted {way}" if on else self.text())
+        self.setToolTip("Click to reverse" if on else f"Sort by {self.text().lower()}")
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        """Return room for the title and the arrow."""
+        metrics = self.fontMetrics()
+        return QSize(metrics.horizontalAdvance(self.text()) + 18, metrics.height() + 10)
+
+    def enterEvent(self, event: QEnterEvent) -> None:
+        """Redraw in the brighter color while the mouse is over it."""
+        self.update()
+
+    def leaveEvent(self, event: QEvent) -> None:
+        """Go back to the quiet color."""
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        """Draw the title, then the arrow when the list is sorted by it."""
+        lively = self._sorted or self.underMouse() or self.hasFocus()
+        color = self.palette().color(_ROLE.WindowText if lively else _ROLE.PlaceholderText)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(color, 1.6))
+        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter, self.text())
+        if self.hasFocus():
+            under = self.height() - 4
+            painter.drawLine(0, under, self.fontMetrics().horizontalAdvance(self.text()), under)
+        if not self._sorted:
+            return
+        painter.translate(self.width() - 9, self.height() / 2)
+        tip_y = 2.0 if self._backwards else -2.0
+        painter.drawPolyline([QPointF(-4, -tip_y), QPointF(0, tip_y), QPointF(4, -tip_y)])
 
 
 class AddNode(QAbstractButton):

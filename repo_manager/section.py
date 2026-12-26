@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from itertools import zip_longest
 from pathlib import Path
 
@@ -37,8 +38,8 @@ from .icons import folder_icon, host_icon, seen_icon, winner_icon
 from .model import GitFail, Light, RemoteState, RepoState, Winner
 from .prefs import RepoPrefs, priority_letter
 from .read import remote_problem
-from .server import Host, Server, guess_host, parse_address, seen
-from .status import USUAL_STATUSES, commit_text, remote_light, repo_light
+from .server import Host, Server, in_name_order, seen, server_of
+from .status import CANT_READ, USUAL_STATUSES, commit_text, remote_light, repo_light
 from .theme import lamp, sized, tip
 
 
@@ -102,7 +103,7 @@ class RemoteDialog(QDialog):
         self._problem.setText(problem if started else "")
 
 
-_ROW_GAP = 9
+_ROW_GAP, _SYNC_GAP = 9, 4
 # Between a picture and its name, and between one remote and the next, in the title line.
 _NAME_GAP, _MARK_GAP = 4, 14
 
@@ -114,6 +115,16 @@ def slot_widths(rows: Iterable[Sequence[int]]) -> tuple[int, ...]:
         rows: For each repo, the widths of its remotes' names, left to right.
     """
     return tuple(max(widths) for widths in zip_longest(*rows, fillvalue=0))
+
+
+@dataclass(frozen=True, slots=True)
+class Columns:
+    """Where a section's columns start, or for conflicts, where that column ends."""
+
+    remotes: int
+    name: int
+    conflicts_end: int
+    status: int
 
 
 class Section(QFrame):
@@ -163,7 +174,7 @@ class Section(QFrame):
         self._fold = Fold()
         self._fold.setAccessibleName(f"Collapse {name}")
         self._lamp, self._status = QLabel(), Text("Reading…")
-        self._winner_mark, self._brief = QLabel(), Text()
+        self._winner_mark, self._brief, self._brief_room = QLabel(), Text(), 0
         self._title = Title(name)
         self._branch = Choice()
         self._branch.setAccessibleName("Branch to sync")
@@ -196,7 +207,8 @@ class Section(QFrame):
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(5)
         grid.setColumnStretch(5, 1)
-        head, under = QHBoxLayout(), QHBoxLayout()
+        self._head = head = QHBoxLayout()
+        under = QHBoxLayout()
         head.setSpacing(10)
         head.addWidget(self._title)
         head.addWidget(place, 1)
@@ -206,7 +218,7 @@ class Section(QFrame):
         head.addWidget(self._winner_switch)
         head.addWidget(self._winner_mark)
         head.addWidget(self._brief)
-        head.addSpacing(4)
+        head.addSpacing(_SYNC_GAP)
         head.addWidget(self._sync)
         under.setSpacing(14)
         under.setContentsMargins(0, 0, 0, 4)
@@ -261,7 +273,7 @@ class Section(QFrame):
             self._show_branches(state)
             self._show_remotes(state.remotes, prefs, servers)
         elif state is not None:
-            self._show_light(Light.GREY, "Can't read this repo")
+            self._show_light(Light.GREY, CANT_READ)
             self.show_result(state.message, state.message, topic_for(state.message))
         else:
             self._show_light(Light.GREY, "Reading…")
@@ -364,9 +376,17 @@ class Section(QFrame):
         words = (self._brief.text(), *USUAL_STATUSES)
         return max(metrics.horizontalAdvance(text) for text in words) + 2
 
+    def columns(self) -> Columns:
+        """Return where the title line's columns are, also while the section is open."""
+        spacing = self._head.spacing()
+        status = self._sync.x() - spacing - _SYNC_GAP - self._brief_room
+        place = self._grid.cellRect(0, 3)
+        return Columns(place.x(), self._title.x(), status - spacing, status)
+
     def reserve_brief(self, width: int) -> None:
         """Keep this much room for that status, so it lines up across repos."""
         # Not a minimum width: a label remembers its largest one and wouldn't shrink again.
+        self._brief_room = width
         self._brief.setFixedWidth(width)
 
     def _badge_size(self) -> int:
@@ -405,7 +425,7 @@ class Section(QFrame):
             old.hide()
             old.deleteLater()
         # By name, not priority, so the same remotes read the same way in every repo.
-        shown = tuple(sorted(remotes, key=lambda r: (r.name.casefold(), r.name)))
+        shown = in_name_order(remotes)
         self._names = tuple(self._short_name(r.name, r.name in prefs.ticked) for r in shown)
         self._marks = tuple(
             self._mark(remote, remote.name in prefs.ticked, servers, name)
@@ -429,7 +449,7 @@ class Section(QFrame):
 
         The icon says who can read it. Both are dimmed when Sync leaves the remote out.
         """
-        host, who = self._host(remote, servers), seen(remote, servers)
+        host, who = server_of(remote, servers).host, seen(remote, servers)
         role = QPalette.ColorRole.WindowText if on else QPalette.ColorRole.PlaceholderText
         color, size = self.palette().color(role), self._stop_size()
         icon = QLabel()
@@ -443,10 +463,6 @@ class Section(QFrame):
         mark.setToolTip(tip(f"{remote.name}: {words}{left_out}"))
         mark.setAccessibleName(f"{remote.name}: {words}{left_out}")
         return mark
-
-    def _host(self, remote: RemoteState, servers: Mapping[str, Server]) -> Host:
-        """Return a remote's kind of server, judged by its name until we know better."""
-        return servers.get(remote.url, Server(guess_host(parse_address(remote.url)))).host
 
     def _show_branches(self, state: RepoState) -> None:
         self._branch.clear()
@@ -518,7 +534,7 @@ class Section(QFrame):
 
     def _badge(self, remote: RemoteState, servers: Mapping[str, Server]) -> QLabel:
         """Return the picture for the kind of server a remote is on."""
-        host = self._host(remote, servers)
+        host = server_of(remote, servers).host
         who = seen(remote, servers)
         words = f"{host.value}, {who.value}" if who else host.value
         badge = QLabel()

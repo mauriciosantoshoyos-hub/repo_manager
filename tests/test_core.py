@@ -19,6 +19,7 @@ from repo_manager.applog import (
 )
 from repo_manager.files import load_settings, save_settings
 from repo_manager.git import git_environment, hide_login, run_git, with_login
+from repo_manager.listing import Column, Order, Row, in_order, matches, next_order
 from repo_manager.model import Contact, GitFail, Light, RemoteState, RepoState, Winner
 from repo_manager.prefs import (
     RepoPrefs,
@@ -154,7 +155,8 @@ def test_prefs() -> None:
 
 def test_settings_round_trip(tmp_path: Path) -> None:
     prefs = RepoPrefs(False, Winner.REMOTE, "dev", ("b", "a"), frozenset({"a"}), True)
-    settings = Settings("/x", 12, True, {"/x/r": prefs})
+    order = Order(Column.STATUS, True)
+    settings = Settings("/x", 12, True, order, {"/x/r": prefs})
     path = tmp_path / "deep/settings.json"
     assert from_json(to_json(settings)) == settings
     assert save_settings(path, settings) == ""
@@ -232,3 +234,46 @@ def test_rename_keeps_place_and_tick() -> None:
         order=("z", "b"), ticked=frozenset({"z"})
     )
     assert with_renamed_remote(prefs, "b", "z").ticked == {"a"}
+
+
+def row(name: str, light: Light = Light.GREEN, *remotes: str, winner: Winner = Winner.LOCAL) -> Row:
+    status = {Light.RED: "2 unsaved or untracked files", Light.GREEN: "Up to date"}
+    about = ("git@github.com:me/x.git", "GitHub", "private")
+    place = f"web/{name}"
+    return Row(Path(name), name, place, remotes, winner, light, status.get(light, ""), about)
+
+
+def names(rows: tuple[Row, ...]) -> str:
+    return " ".join(item.name for item in rows)
+
+
+def test_sorting() -> None:
+    rows = (
+        row("b", Light.GREEN, "origin", winner=Winner.REMOTE),
+        row("A", Light.AMBER, "github", "origin"),
+        row("d", Light.RED),
+        row("c", Light.GREEN, "github"),
+    )
+    assert names(in_order(rows, Order())) == "A b c d"
+    assert names(in_order(rows, Order(Column.NAME, True))) == "d c b A"
+    assert names(in_order(rows, Order(Column.STATUS))) == "d A b c"
+    # Equal rows stay in order of name even backwards.
+    assert names(in_order(rows, Order(Column.STATUS, True))) == "b c A d"
+    assert names(in_order(rows, Order(Column.REMOTES))) == "d c A b"
+    assert names(in_order(rows, Order(Column.CONFLICTS))) == "A c d b"
+    assert next_order(Order(), Column.NAME) == Order(Column.NAME, True)
+    assert next_order(Order(Column.NAME, True), Column.NAME) == Order()
+    assert next_order(Order(Column.NAME, True), Column.STATUS) == Order(Column.STATUS)
+
+
+def test_filter() -> None:
+    item = row("Weather", Light.RED, "origin", "nas")
+    for wanted in ("", "weath", "WEB/w", "nas", "unsaved", "github private"):
+        assert matches(item, wanted), wanted
+    for wanted in ("weather gitlab", "public", "up to date"):
+        assert not matches(item, wanted), wanted
+
+
+def test_odd_saved_order() -> None:
+    for text in ('{"order": 3}', '{"order": {"column": "nope"}}', "{}"):
+        assert from_json(text) == Settings()

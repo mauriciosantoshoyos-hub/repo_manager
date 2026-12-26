@@ -138,6 +138,7 @@ def style_sheet(c: Colors) -> str:
     QFrame#repo {{ border: none; border-bottom: 1px solid {c.line}; }}
     QFrame#bar {{ background: {c.frame}; border: none; }}
     QFrame#top {{ background: {c.frame}; border: none; border-bottom: 1px solid {c.line}; }}
+    QFrame#columns {{ background: {c.sheet}; border: none; border-bottom: 1px solid {c.line}; }}
     QScrollArea {{ background: {c.sheet}; border: none; }}
     QLabel {{ background: transparent; }}
     QLabel[dim="true"] {{ color: {c.dim}; }}

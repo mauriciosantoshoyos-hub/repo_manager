@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
+from .listing import Column, Order
 from .model import Winner
 
 DEFAULT_FONT = 10
@@ -36,6 +37,7 @@ class Settings:
     folder: str = ""
     font: int = DEFAULT_FONT
     dark: bool | None = None
+    order: Order = Order()
     repos: Mapping[str, RepoPrefs] = field(default_factory=dict)
 
 
@@ -119,7 +121,13 @@ def to_json(settings: Settings) -> str:
         }
         for path, p in sorted(settings.repos.items())
     }
-    top = {"folder": settings.folder, "font": settings.font, "dark": settings.dark}
+    order = {"column": settings.order.column.name.lower(), "backwards": settings.order.backwards}
+    top = {
+        "folder": settings.folder,
+        "font": settings.font,
+        "dark": settings.dark,
+        "order": order,
+    }
     return json.dumps({"version": 1, **top, "repos": repos}, indent=2) + "\n"
 
 
@@ -143,6 +151,14 @@ def _repo_from(value: object) -> RepoPrefs:
     )
 
 
+def _order_from(value: object) -> Order:
+    """Return the saved sorting, or the usual one when it is missing or odd."""
+    raw = value if isinstance(value, dict) else {}
+    named = (column for column in Column if column.name.lower() == raw.get("column"))
+    column = next(named, None)
+    return Order() if column is None else Order(column, raw.get("backwards") is True)
+
+
 def from_json(text: str) -> Settings | None:
     """Return the settings in a file's text, or None when it isn't a settings file."""
     try:
@@ -156,6 +172,7 @@ def from_json(text: str) -> Settings | None:
         folder=folder if isinstance(folder, str) else "",
         font=clamp_font(font) if isinstance(font, int) else DEFAULT_FONT,
         dark=dark if isinstance(dark, bool) else None,
+        order=_order_from(raw.get("order")),
         repos={str(k): _repo_from(v) for k, v in repos.items()} if isinstance(repos, dict) else {},
     )
 

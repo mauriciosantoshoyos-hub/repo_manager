@@ -38,12 +38,13 @@ from PySide6.QtWidgets import (
 )
 
 from .applog import Log, save_diagnostics
-from .bars import BottomBar, TopBar
+from .bars import BottomBar, ColumnBar, TopBar
 from .controls import Text
 from .files import save_settings, stamp
 from .git import Git
 from .help import HelpPage
 from .helptext import topic_for
+from .listing import Column, Row, in_order, matches, next_order
 from .model import Contact, Contacts, GitFail, Light, Outcome, RepoState, SyncReport, Winner
 from .prefs import (
     DEFAULT_FONT,
@@ -62,8 +63,8 @@ from .prefs import (
 from .read import add_remote, edit_remote, fetch_all, read_repo
 from .scan import find_repos
 from .section import RemoteDialog, Section, slot_widths
-from .server import Server
-from .status import count, repo_light
+from .server import Server, in_name_order, seen, server_of
+from .status import CANT_READ, count, repo_light
 from .sync import sync_repo
 from .theme import DARK_LOOK, LIGHT_LOOK, palette, sized, style_sheet
 
@@ -178,6 +179,24 @@ class Bridge(QObject):
     finished = Signal(object, object)
 
 
+class Sheet(QWidget):
+    """What the list scrolls. It says when its rows have been laid out again."""
+
+    laid_out = Signal()
+
+    def __init__(self) -> None:
+        """Build an empty sheet."""
+        super().__init__()
+        self.setObjectName("sheet")
+
+    def event(self, event: QEvent) -> bool:
+        """Handle an event, then report a change of layout or size."""
+        handled = super().event(event)
+        if event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.Resize):
+            self.laid_out.emit()
+        return handled
+
+
 class Window(QWidget):
     """The whole app window."""
 
@@ -221,6 +240,7 @@ class Window(QWidget):
         self._editing: frozenset[Path] = frozenset()
         self._tally_shown: tuple[int, tuple[tuple[Light, str, int], ...]] = (0, ())
         self._generation = 0
+        self._shown_order: tuple[Path, ...] = ()
         self._running = 0
         self._started = 0
         self.syncing = False
@@ -268,7 +288,14 @@ class Window(QWidget):
         column = QVBoxLayout(page)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
-        column.addWidget(self._repo_list(), 1)
+        self._columns = ColumnBar()
+        self._columns.clicked.connect(self._sort)
+        self._columns.show_order(self._settings.order)
+        self._columns.hide()
+        column.addWidget(self._columns)
+        self._scroll = self._repo_list()
+        self._scroll.horizontalScrollBar().valueChanged.connect(self._place_columns)
+        column.addWidget(self._scroll, 1)
         column.addWidget(self._meter)
         column.addWidget(self._report_panel())
         column.addWidget(self._bottom)
@@ -277,8 +304,8 @@ class Window(QWidget):
     def _repo_list(self) -> QScrollArea:
         self._list = QVBoxLayout()
         self._list.setSpacing(0)
-        inside = QWidget()
-        inside.setObjectName("sheet")
+        inside = Sheet()
+        inside.laid_out.connect(self._place_columns)
         column = QVBoxLayout(inside)
         column.setContentsMargins(0, 0, 0, 0)
         column.addLayout(self._list)
@@ -326,7 +353,14 @@ class Window(QWidget):
         bar.folded.connect(self._fold_all)
         bar.page_picked.connect(self._show_page)
         bar.logs.setMenu(self._more_menu())
+        bar.filter.textChanged.connect(self._arrange)
+        QShortcut(QKeySequence.StandardKey.Find, self, self._start_filter)
         return bar
+
+    def _start_filter(self) -> None:
+        self._show_page(0)
+        self._top.filter.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self._top.filter.selectAll()
 
     def _more_menu(self) -> QMenu:
         menu = QMenu(self)
@@ -394,6 +428,8 @@ class Window(QWidget):
             if self._running == 0:
                 self.syncing = False
                 self._started = 0
+                # Rows only move once everything is done, never while they are being watched.
+                self._arrange()
             self._show_busy()
 
     def _show_busy(self) -> None:
@@ -406,7 +442,7 @@ class Window(QWidget):
         for section in self._sections.values():
             section.lock(locked, can_sync=not busy and not halted)
         doing = "Syncing" if self.syncing else "Checking"
-        self._progress.setText(f"{doing}… {self._running} left" if busy else "")
+        self._progress.setText(f"{doing}… {self._running} left" if busy else self._shown_words())
         self._meter.setRange(0, max(1, self._started))
         self._meter.setValue(self._started - self._running)
 
@@ -458,20 +494,83 @@ class Window(QWidget):
         for path in tuple(self._sections):
             if path not in repos:
                 self._drop(path)
-        for place, path in enumerate(repos):
+        for path in repos:
             if path not in self._sections:
                 self._add_section(path, folder)
-            self._list.insertWidget(place, self._sections[path])
+                self._list.addWidget(self._sections[path])
             self._read(path)
             self._refresh_repo(path)
         self._show_tally()
         self._line_up()
-        self._message.setVisible(not repos)
-        words = "No git repos here, or in the three levels of folders below it."
-        self._message.setText("" if repos else words)
+        self._arrange()
+
+    # Sorting and filtering
+
+    def _row(self, path: Path) -> Row:
+        """Return what sorting and filtering need to know about a repo."""
+        state, prefs = self._states.get(path), self._prefs(path)
+        folder = self._settings.folder
+        # Right after another folder is picked, the old folder's repos are still listed.
+        below = path.relative_to(folder) if path.is_relative_to(folder) else path
+        if not isinstance(state, RepoState):
+            status = "Reading…" if state is None else CANT_READ
+            return Row(path, path.name, str(below), (), prefs.winner, Light.GREY, status, ())
+        light, status = repo_light(state, prefs.ticked)
+        remotes = in_name_order(state.remotes)
+        hosts = tuple(server_of(remote, self._servers).host.value for remote in remotes)
+        known = tuple(who.value for r in remotes if (who := seen(r, self._servers)) is not None)
+        about = (*(remote.url for remote in remotes), *hosts, *known, state.branch or "")
+        names = tuple(remote.name for remote in remotes)
+        return Row(path, path.name, str(below), names, prefs.winner, light, status, about)
+
+    def _filter(self) -> str:
+        return self._top.filter.text().strip()
+
+    def _visible(self) -> tuple[Path, ...]:
+        """Return the repos that the filter lets through, in the order shown."""
+        return tuple(path for path in self._shown_order if path in self._sections)
+
+    def _shown_words(self) -> str:
+        """Return how many repos the filter shows, or nothing without a filter."""
+        return f"{len(self._visible())} of {len(self._sections)} shown" if self._filter() else ""
+
+    def _arrange(self) -> None:
+        """Sort the list and hide what the filter leaves out."""
+        rows = in_order(tuple(self._row(path) for path in self._sections), self._settings.order)
+        wanted = self._filter()
+        self._shown_order = tuple(row.path for row in rows if matches(row, wanted))
+        for place, row in enumerate(rows):
+            section = self._sections[row.path]
+            if self._list.indexOf(section) != place:
+                self._list.insertWidget(place, section)
+            section.setVisible(row.path in self._shown_order)
+        empty = "No git repos here, or in the three levels of folders below it."
+        words = f"No repo matches “{wanted}”." if rows else empty
+        self._message.setVisible(not self._shown_order)
+        self._message.setText("" if self._shown_order else words)
+        self._columns.setVisible(bool(rows))
+        self._bottom.show_filtered(bool(wanted))
+        self._show_busy()
+        self._place_columns()
+
+    def _sort(self, column: Column) -> None:
+        """Sort by a column; clicking the same one again turns the order around."""
+        self._change(replace(self._settings, order=next_order(self._settings.order, column)))
+        self._columns.show_order(self._settings.order)
+        self._arrange()
+
+    def _place_columns(self) -> None:
+        """Put the column titles above the columns, wherever the rows have them now."""
+        shown = self._visible()
+        if shown:
+            across = self._scroll.horizontalScrollBar().value()
+            self._columns.place(self._sections[shown[0]].columns(), across)
 
     def _drop(self, path: Path) -> None:
-        self._sections.pop(path).deleteLater()
+        section = self._sections.pop(path)
+        self._list.removeWidget(section)
+        section.hide()
+        section.deleteLater()
         for known in (self._states, self._contacts, self._asked, self._shown, self._oldest):
             known.pop(path, None)
 
@@ -609,7 +708,8 @@ class Window(QWidget):
         QTimer.singleShot(0, lambda: self._draw(path) if path in self._sections else None)
 
     def _edit_all(self, change: Callable[[RepoPrefs], RepoPrefs]) -> None:
-        for path in self._sections:
+        """Change every repo that is shown; ones the filter hides stay as they are."""
+        for path in self._visible():
             self._edit(path, change)
 
     def _include_all(self, on: bool) -> None:
@@ -698,8 +798,8 @@ class Window(QWidget):
     # Sync
 
     def sync(self) -> None:
-        """Sync every included repo."""
-        self._sync_repos(tuple(path for path in self._sections if self._prefs(path).included))
+        """Sync every included repo that is shown."""
+        self._sync_repos(tuple(path for path in self._visible() if self._prefs(path).included))
 
     def _sync_repos(self, chosen: tuple[Path, ...]) -> None:
         """Sync the given repos and report on them."""
@@ -745,6 +845,7 @@ class Window(QWidget):
         app.setStyleSheet(style_sheet(colors))
         self._top.fit(font, dark)
         self._bottom.fit(font)
+        self._columns.fit(font)
         self._report.setFixedHeight(QFontMetrics(font).lineSpacing() * 8 + 12)
         self._report_title.setFont(sized(font, 0, QFont.Weight.DemiBold))
         self._show_tally()

@@ -28,6 +28,26 @@ until you tick them.
 The app checks your files again when you come back to its window. It only asks the remotes when it
 opens and when you press **Refresh** (F5).
 
+## Find and sort repos {#find}
+Type in **Filter repos** (Ctrl+F) to show only the repos that match. It looks at names, folders,
+remotes and their addresses, branches and statuses. With several words, a repo needs all of them:
+
+- `unsaved` shows repos with files you haven't saved.
+- `github public` shows repos with a public remote and one on GitHub.
+- `not synced` shows repos that differ from a ticked remote.
+
+**While a filter is on, every button for all repos only touches the ones you see.** The big button says
+**Sync shown** to remind you. Press Esc in the box to clear it.
+
+Click a column's title to sort by it, and click again to reverse it:
+
+- **Remotes:** by the names of the remotes.
+- **Name:** from A to Z.
+- **Conflicts:** Local first, then Remote.
+- **Status:** red first, then amber, grey and green.
+
+Rows only move when you sort or filter, and when a check or a sync is done.
+
 ## What Sync does {#sync}
 For each repo, on the branch picked in its dropdown:
 

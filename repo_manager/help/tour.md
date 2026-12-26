@@ -10,6 +10,11 @@ Switches between the light and dark look.
 Opens the app's log folder, or saves a file with details to send when you report a problem.
 # Folder {#folder}
 The folder that was searched for repos.
+# Filter {#filter}
+Shows only the repos that have every word you type, such as a name, `gitea`, `private` or `unsaved`.
+Ctrl+F goes there and Esc clears it. While it's on, the big buttons only touch the repos you see.
+# Column titles {#columns}
+Click one to sort by it, and again to reverse it. Sorting by Status puts what needs attention first.
 # Expand all, Collapse all {#folds}
 Shows every repo in full, or as one line each.
 # Choose folder {#choose}
@@ -62,4 +67,4 @@ Ticks or unticks every remote of every repo. Check them before you sync.
 # All conflicts {#all-conflicts}
 Sets every repo to keep Local, or to keep Remote.
 # Sync {#sync-all}
-For every ticked repo: brings in what is new, merges it, and pushes the result to every ticked remote.
+For every ticked repo you can see: brings in what is new, merges it, and pushes the result to every ticked remote.

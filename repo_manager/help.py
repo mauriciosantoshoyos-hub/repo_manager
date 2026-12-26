@@ -6,8 +6,6 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QModelIndex,
-    QPersistentModelIndex,
     QPoint,
     QPointF,
     QRect,
@@ -46,9 +44,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .bars import BottomBar, TopBar
+from .bars import BottomBar, ColumnBar, TopBar
 from .controls import Text
 from .helptext import Block, Item, Paragraph, Picture, Snippet, Topic, parse_help, to_html
+from .listing import Order
 from .model import Branch, Commit, Contact, Light, RemoteState, RepoState
 from .prefs import RepoPrefs
 from .section import Section, slot_widths
@@ -58,7 +57,6 @@ from .theme import sized
 _FOLDER = Path(__file__).parent / "help"
 _ROLE = QPalette.ColorRole
 _WIDE = 1000
-_Index = QModelIndex | QPersistentModelIndex
 
 
 def _sample_repo(name: str) -> tuple[RepoState, Mapping[str, Server]]:
@@ -79,10 +77,12 @@ def _stage(icons: Path) -> tuple[QWidget, dict[str, QWidget]]:
 
     It is built from the real bars and sections, so the picture always matches the app.
     """
-    top, bottom = TopBar(), BottomBar()
+    top, bottom, titles = TopBar(), BottomBar(), ColumnBar()
     font, dark = QApplication.font(), _is_dark(QApplication.palette())
     top.fit(font, dark)
     bottom.fit(font)
+    titles.fit(font)
+    titles.show_order(Order())
     top.folder.show_text("~/projects")
     top.show_tally(((Light.AMBER, "", 1), (Light.GREEN, "", 1)), QFontMetrics(font).height())
     sections = (Section("recipes", "", icons), Section("dotfiles", "", icons))
@@ -97,14 +97,24 @@ def _stage(icons: Path) -> tuple[QWidget, dict[str, QWidget]]:
     column = QVBoxLayout(stage)
     column.setContentsMargins(0, 0, 0, 0)
     column.setSpacing(0)
-    for widget in (top, *sections, bottom):
+    for widget in (top, titles, *sections, bottom):
         column.addWidget(widget)
     for section in sections:
         section.reserve(slots)
         section.reserve_brief(section.brief_width())
         section.lock(False, can_sync=True)
+    stage.resize(max(900, stage.minimumSizeHint().width()), stage.sizeHint().height())
+    # The columns only have their places once everything has been laid out.
+    stage.grab()
+    titles.place(sections[0].columns(), 0)
     # The open repo's parts come last, so it is the one explained where both have a part.
-    parts = {**top.parts(), **bottom.parts(), **sections[1].parts(), **sections[0].parts()}
+    parts = {
+        "columns": titles,
+        **top.parts(),
+        **bottom.parts(),
+        **sections[1].parts(),
+        **sections[0].parts(),
+    }
     return stage, parts
 
 
@@ -143,7 +153,6 @@ class Tour(QFrame):
     def fit(self) -> None:
         """Draw the picture again in the current look and text size."""
         stage, parts = _stage(self._icons)
-        stage.resize(max(900, stage.minimumSizeHint().width()), stage.sizeHint().height())
         image = stage.grab()
         spots = {
             key: QRect(part.mapTo(stage, QPoint(0, 0)), part.size()) for key, part in parts.items()
@@ -353,13 +362,6 @@ class Code(QFrame):
         self._reset.start(1500)
 
 
-class Contents(QTreeWidget):
-    """The table of contents."""
-
-    def drawBranches(self, painter: QPainter, rect: QRect, index: _Index) -> None:
-        """Draw nothing in the margin; Qt would highlight it as a separate block."""
-
-
 class HelpPage(QWidget):
     """The help text with its table of contents on the right."""
 
@@ -444,9 +446,10 @@ class HelpPage(QWidget):
         return label
 
     def _contents(self) -> QTreeWidget:
-        tree = Contents()
+        tree = QTreeWidget()
         tree.setHeaderHidden(True)
-        tree.setIndentation(12)
+        # Qt would highlight an indent as a separate block, so topics are indented by spaces.
+        tree.setIndentation(0)
         tree.setRootIsDecorated(False)
         tree.setAccessibleName("Table of contents")
         tree.setTextElideMode(Qt.TextElideMode.ElideRight)
@@ -454,7 +457,10 @@ class HelpPage(QWidget):
         parent: QTreeWidget | QTreeWidgetItem = tree
         self._entries: dict[str, QTreeWidgetItem] = {}
         for topic in self.topics:
-            entry = QTreeWidgetItem(tree if topic.level == 1 else parent, [topic.title])
+            entry = QTreeWidgetItem(
+                tree if topic.level == 1 else parent, ["" if topic.level == 1 else "    "]
+            )
+            entry.setText(0, entry.text(0) + topic.title)
             entry.setData(0, Qt.ItemDataRole.UserRole, topic.key)
             entry.setToolTip(0, topic.title)
             self._entries[topic.key] = entry

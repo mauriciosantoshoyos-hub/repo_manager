@@ -12,6 +12,7 @@ NO_REMOTE = "Saved locally, no remote ticked"
 NOT_SYNCED = "Not synced with every ticked remote"
 NOT_CHECKED = "A ticked remote wasn't checked"
 UP_TO_DATE = "Up to date"
+CANT_READ = "Can't read this repo"
 # Room is kept for all of these, so the status column stays put while statuses change.
 USUAL_STATUSES = (NO_COMMITS, NO_REMOTE, NOT_SYNCED, NOT_CHECKED, UP_TO_DATE)
 

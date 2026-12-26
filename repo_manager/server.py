@@ -12,7 +12,7 @@ import re
 import subprocess
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from enum import Enum
 from urllib.parse import quote
@@ -192,6 +192,21 @@ def look_up(url: str, get: Get, resolve: Resolve) -> Server:
     guess = guess_host(address)
     tries = (_ask(web, sure, guess, get) for web, sure in web_addresses(address))
     return next((found for found in tries if found is not None), Server(guess))
+
+
+def in_name_order(remotes: Iterable[RemoteState]) -> tuple[RemoteState, ...]:
+    """Return remotes in the order their names are shown."""
+    return tuple(sorted(remotes, key=lambda remote: (remote.name.casefold(), remote.name)))
+
+
+def server_of(remote: RemoteState, servers: Mapping[str, Server]) -> Server:
+    """Return a remote's server, judged by its name until more is known.
+
+    Args:
+        remote: The remote.
+        servers: What has been found out so far, by address.
+    """
+    return servers.get(remote.url) or Server(guess_host(parse_address(remote.url)))
 
 
 def seen(remote: RemoteState, servers: Mapping[str, Server]) -> Seen | None:
