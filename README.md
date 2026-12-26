@@ -5,8 +5,9 @@ syncs them all with one button.
 
 ## Start it with `start.scm`
 
-`start.scm` is the start script. It updates Repo Manager, has Guix fetch what the app needs,
-and opens it.
+`start.scm` is the start script. It updates Repo Manager, builds it with Guix, and opens it. The
+first build takes a while; later starts are quick. If the build fails, it runs the app straight
+from its files instead.
 
 First time, download the project:
 
