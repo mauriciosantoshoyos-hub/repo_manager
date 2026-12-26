@@ -54,26 +54,40 @@ def _box(size: float, left: float, top: float, width: float, height: float) -> Q
     return QRectF(left * size, top * size, width * size, height * size)
 
 
-def seen_icon(who: Seen, size: int, colors: QPalette) -> QPixmap:
-    """Return a globe for a public repo, or a closed padlock for a private one.
+def seen_icon(who: Seen | None, size: int, color: QColor) -> QPixmap:
+    """Return a globe for public, a closed padlock for private, or a question mark.
 
     Args:
-        who: Who can read the repo.
+        who: Who can read the repo, or None when that isn't known.
         size: The width and height before screen scaling.
-        colors: The current look.
+        color: What to draw it in.
     """
     picture, side = canvas(size, _scale()), float(size)
-    painter = _start(picture, colors.color(_ROLE.WindowText), side)
+    painter = _start(picture, color, side)
     if who is Seen.PUBLIC:
         painter.drawEllipse(_box(side, 0.1, 0.1, 0.8, 0.8))
         painter.drawEllipse(_box(side, 0.32, 0.1, 0.36, 0.8))
         painter.drawLine(QPointF(0.12 * side, 0.5 * side), QPointF(0.88 * side, 0.5 * side))
+    elif who is None:
+        painter.drawEllipse(_box(side, 0.1, 0.1, 0.8, 0.8))
+        painter.drawArc(_box(side, 0.37, 0.27, 0.26, 0.26), -80 * 16, 250 * 16)
+        painter.drawPoint(QPointF(0.5 * side, 0.71 * side))
     else:
         painter.drawLine(QPointF(0.31 * side, 0.36 * side), QPointF(0.31 * side, 0.46 * side))
         painter.drawLine(QPointF(0.69 * side, 0.36 * side), QPointF(0.69 * side, 0.46 * side))
         painter.drawArc(_box(side, 0.31, 0.12, 0.38, 0.46), 0, 180 * 16)
-        painter.setBrush(colors.color(_ROLE.WindowText))
+        painter.setBrush(color)
         painter.drawRoundedRect(_box(side, 0.2, 0.47, 0.6, 0.41), side * 0.08, side * 0.08)
+    painter.end()
+    return picture
+
+
+def folder_icon(size: int, color: QColor) -> QPixmap:
+    """Return a folder, for a remote that is a folder on this computer."""
+    picture, side = canvas(size, _scale()), float(size)
+    painter = _start(picture, color, side)
+    corners = ((0.1, 0.8), (0.1, 0.22), (0.4, 0.22), (0.5, 0.34), (0.9, 0.34), (0.9, 0.8))
+    painter.drawPolygon([QPointF(x * side, y * side) for x, y in corners])
     painter.end()
     return picture
 
@@ -108,8 +122,10 @@ def host_icon(host: Host, size: int, colors: QPalette, folder: Path) -> QPixmap:
     own = _own_picture(host, size, folder)
     if own is not None:
         return own
-    picture, side = canvas(size, _scale()), float(size)
     dim = colors.color(_ROLE.PlaceholderText)
+    if host is Host.FOLDER:
+        return folder_icon(size, dim)
+    picture, side = canvas(size, _scale()), float(size)
     painter = _start(picture, dim, side)
     if host in _LETTERS:
         painter.setPen(Qt.PenStyle.NoPen)
@@ -121,9 +137,6 @@ def host_icon(host: Host, size: int, colors: QPalette, folder: Path) -> QPixmap:
         painter.setFont(font)
         painter.setPen(QColor("#ffffff"))
         painter.drawText(QRectF(0, 0, side, side), Qt.AlignmentFlag.AlignCenter, _LETTERS[host])
-    elif host is Host.FOLDER:
-        corners = ((0.1, 0.8), (0.1, 0.22), (0.4, 0.22), (0.5, 0.34), (0.9, 0.34), (0.9, 0.8))
-        painter.drawPolygon([QPointF(x * side, y * side) for x, y in corners])
     else:
         for top in (0.14, 0.54):
             painter.drawRoundedRect(_box(side, 0.1, top, 0.8, 0.32), side * 0.07, side * 0.07)

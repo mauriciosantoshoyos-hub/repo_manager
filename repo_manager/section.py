@@ -31,11 +31,11 @@ from PySide6.QtWidgets import (
 )
 
 from .controls import AddNode, Choice, Fold, LongText, Text, Tick, Title, joined
-from .icons import host_icon, seen_icon
+from .icons import folder_icon, host_icon, seen_icon
 from .model import GitFail, Light, RemoteState, RepoState, Winner
 from .prefs import RepoPrefs, priority_letter
 from .read import remote_problem
-from .server import Seen, Server, guess_host, parse_address, seen, seen_words
+from .server import Host, Server, guess_host, parse_address, seen
 from .status import commit_text, remote_light, repo_light
 from .theme import lamp, sized, tip
 
@@ -130,7 +130,9 @@ class Section(QFrame):
         super().__init__()
         self.setObjectName("repo")
         self._icons = icons
-        self._public, self._private = QLabel(), QLabel()
+        self._marks: tuple[QLabel, ...] = ()
+        self._marks_row = QHBoxLayout()
+        self._marks_row.setSpacing(5)
         self._stops: tuple[tuple[QLabel, bool], ...] = ()
         self._cells: tuple[QWidget, ...] = ()
         self._locked, self._can_sync, self._ready = False, False, False
@@ -173,11 +175,7 @@ class Section(QFrame):
         head, under = QHBoxLayout(), QHBoxLayout()
         head.setSpacing(10)
         head.addWidget(self._title)
-        who = QHBoxLayout()
-        who.setSpacing(5)
-        who.addWidget(self._public)
-        who.addWidget(self._private)
-        head.addLayout(who)
+        head.addLayout(self._marks_row)
         head.addWidget(place, 1)
         head.addWidget(self._branch)
         head.addSpacing(8)
@@ -221,7 +219,7 @@ class Section(QFrame):
             servers: What is known about each remote's server, by address.
         """
         self._fit_text()
-        self._show_seen(state.remotes if isinstance(state, RepoState) else (), servers)
+        self._show_marks(state.remotes if isinstance(state, RepoState) else (), prefs, servers)
         self._include.setChecked(prefs.included)
         self._title.set_dim(not prefs.included)
         self._local.setChecked(prefs.winner is Winner.LOCAL)
@@ -311,15 +309,43 @@ class Section(QFrame):
         self._status.setText(words)
         self._brief.setText(words)
 
-    def _show_seen(self, remotes: tuple[RemoteState, ...], servers: Mapping[str, Server]) -> None:
-        """Show a globe if any remote is public, and a padlock if any is private."""
-        found = {seen(remote, servers) for remote in remotes}
-        words = seen_words(remotes, servers)
-        for label, who in ((self._public, Seen.PUBLIC), (self._private, Seen.PRIVATE)):
-            label.setPixmap(seen_icon(who, self._stop_size(), self.palette()))
-            label.setAccessibleName(who.value)
-            label.setToolTip(tip(words))
-            label.setVisible(who in found)
+    def _show_marks(
+        self, remotes: tuple[RemoteState, ...], prefs: RepoPrefs, servers: Mapping[str, Server]
+    ) -> None:
+        """Show one small icon per remote beside the repo's name, priority A first."""
+        for old in self._marks:
+            self._marks_row.removeWidget(old)
+            old.hide()
+            old.deleteLater()
+        by_name = {remote.name: remote for remote in remotes}
+        self._marks = tuple(
+            self._mark(by_name[name], name in prefs.ticked, servers)
+            for name in prefs.order
+            if name in by_name
+        )
+        for mark in self._marks:
+            self._marks_row.addWidget(mark)
+            mark.show()
+
+    def _mark(self, remote: RemoteState, on: bool, servers: Mapping[str, Server]) -> QLabel:
+        """Return a remote's icon: who can read it, dimmed when Sync leaves it out."""
+        host, who = self._host(remote, servers), seen(remote, servers)
+        role = QPalette.ColorRole.WindowText if on else QPalette.ColorRole.PlaceholderText
+        color, size = self.palette().color(role), self._stop_size()
+        mark = QLabel()
+        mark.setPixmap(
+            folder_icon(size, color) if host is Host.FOLDER else seen_icon(who, size, color)
+        )
+        known = who.value if who else "can't tell if it's public"
+        words = host.value if host is Host.FOLDER else f"{host.value}, {known}"
+        left_out = "" if on else " (not in Sync)"
+        mark.setToolTip(tip(f"{remote.name}: {words}{left_out}"))
+        mark.setAccessibleName(f"{remote.name}: {words}{left_out}")
+        return mark
+
+    def _host(self, remote: RemoteState, servers: Mapping[str, Server]) -> Host:
+        """Return a remote's kind of server, judged by its name until we know better."""
+        return servers.get(remote.url, Server(guess_host(parse_address(remote.url)))).host
 
     def _show_branches(self, state: RepoState) -> None:
         self._branch.clear()
@@ -382,7 +408,7 @@ class Section(QFrame):
 
     def _badge(self, remote: RemoteState, servers: Mapping[str, Server]) -> QLabel:
         """Return the picture for the kind of server a remote is on."""
-        host = servers.get(remote.url, Server(guess_host(parse_address(remote.url)))).host
+        host = self._host(remote, servers)
         who = seen(remote, servers)
         words = f"{host.value}, {who.value}" if who else host.value
         badge = QLabel()

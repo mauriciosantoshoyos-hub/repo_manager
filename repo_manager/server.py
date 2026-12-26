@@ -12,7 +12,7 @@ import re
 import subprocess
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from enum import Enum
 from urllib.parse import quote
@@ -207,12 +207,6 @@ def seen(remote: RemoteState, servers: Mapping[str, Server]) -> Seen | None:
     # A missing repo is refused just like a private one; reaching it with a login tells them apart.
     reached = remote.contact is not None and remote.contact.ok
     return Seen.PRIVATE if access is Access.LOGIN and reached else None
-
-
-def seen_words(remotes: Sequence[RemoteState], servers: Mapping[str, Server]) -> str:
-    """Return who can read each remote, one per line, leaving out what isn't known."""
-    found = ((remote.name, seen(remote, servers)) for remote in remotes)
-    return "\n".join(f"{name} is {who.value}" for name, who in found if who is not None)
 
 
 def web_get(url: str) -> Answer:

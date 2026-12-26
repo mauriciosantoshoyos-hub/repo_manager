@@ -279,17 +279,29 @@ def test_sync_one_repo(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
     assert not window._prefs(one).included
 
 
-def test_shows_who_can_read_a_repo(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
-    repo = with_remotes(tmp_path / "home", ("origin", "lab"), {"f": "0\n"})
-    opened(qtbot, window, repo)
+def test_one_icon_per_remote(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path / "home", ("origin", "lab", "two"), {"f": "0\n"})
+    window.open_folder(repo)
+    qtbot.waitUntil(lambda: repo in window._sections, timeout=5000)
     section = window._sections[repo]
-    qtbot.waitUntil(lambda: section._public.isVisible() and section._private.isVisible())
-    assert "lab is private\norigin is public" in section._public.toolTip()
-    tips = {label.toolTip() for label in section.findChildren(QLabel) if label.isVisible()}
-    assert {"Gitea, public", "Gitea, private"} <= tips
+    idle(qtbot, window)
+
+    def shown() -> list[str]:
+        return [mark.accessibleName() for mark in section._marks if mark.isVisible()]
+
+    wanted = [
+        "origin: Gitea, public",
+        "lab: Gitea, private (not in Sync)",
+        "two: Gitea, public (not in Sync)",
+    ]
+    qtbot.waitUntil(lambda: shown() == wanted, timeout=5000)
     window._fold_all(True)
     qtbot.wait(50)
-    assert section._public.isVisible() and section._private.isVisible()
+    assert shown() == wanted
+    section.priority.emit("two", 0)
+    section.ticked.emit("two", True)
+    qtbot.wait(50)
+    assert shown()[0] == "two: Gitea, public"
 
 
 def test_own_server_picture_is_used(qtbot: QtBot, tmp_path: Path) -> None:

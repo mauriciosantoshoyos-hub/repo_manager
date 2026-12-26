@@ -20,7 +20,6 @@ from repo_manager.server import (
     look_up,
     parse_address,
     seen,
-    seen_words,
     ssh_name,
     web_addresses,
     web_get,
@@ -108,8 +107,6 @@ def test_seen() -> None:
     assert seen(remote("b"), servers) is Seen.PRIVATE
     assert seen(remote("b", ok=False), servers) is None
     assert seen(remote("c"), servers) is None
-    words = seen_words(tuple(remote(name) for name in "abcd"), servers)
-    assert words == "a is public\nb is private"
 
 
 class Pretend(BaseHTTPRequestHandler):
