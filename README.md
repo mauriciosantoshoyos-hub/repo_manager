@@ -9,7 +9,8 @@ syncs them all with one button.
 guile start.scm ~/projects
 ```
 
-This pulls the latest version, builds it with Guix and starts it. Without Guix:
+This gets the latest version and starts it, with Guix supplying what it needs. Leave the folder
+out to reopen the last one. To install it instead: `guix package -f guix.scm`. Without Guix:
 `pip install PySide6`, then `python -m repo_manager ~/projects`. It needs git 2.40 or newer.
 
 ## What Sync does
