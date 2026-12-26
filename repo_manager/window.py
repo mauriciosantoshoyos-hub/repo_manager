@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import platform
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PySide6 import __version__ as pyside_version
 from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QCloseEvent, QDesktopServices, QKeySequence
+from PySide6.QtGui import QCloseEvent, QDesktopServices, QFont, QFontMetrics, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QToolButton,
@@ -29,9 +30,10 @@ from PySide6.QtWidgets import (
 )
 
 from .applog import Log, save_diagnostics
+from .controls import LongText, Text, joined
 from .files import save_settings, stamp
 from .git import Git
-from .model import Contact, Contacts, GitFail, Outcome, RepoState, SyncReport, Winner
+from .model import Contact, Contacts, GitFail, Light, Outcome, RepoState, SyncReport, Winner
 from .prefs import (
     DEFAULT_FONT,
     RepoPrefs,
@@ -47,10 +49,10 @@ from .prefs import (
 )
 from .read import add_remote, fetch_all, read_repo
 from .scan import find_repos
-from .section import AddRemote, LongText, Section, Text
-from .status import count
+from .section import AddRemote, Section
+from .status import count, repo_light
 from .sync import sync_repo
-from .theme import DARK_LOOK, LIGHT_LOOK, palette, style_sheet
+from .theme import DARK_LOOK, LIGHT_LOOK, lamp, palette, sized, style_sheet
 
 HELPERS = 6
 
@@ -132,6 +134,30 @@ def report_text(name: str, report: SyncReport) -> str:
     )
 
 
+def tally(lights: Sequence[Light]) -> tuple[tuple[Light, str, int], ...]:
+    """Return each light in use with its meaning and how many repos show it, worst first.
+
+    Args:
+        lights: One light per repo.
+    """
+    meanings = (
+        (Light.RED, "unsaved or untracked files"),
+        (Light.AMBER, "not synced with every ticked remote"),
+        (Light.GREY, "can't tell yet"),
+        (Light.GREEN, "up to date"),
+    )
+    return tuple(
+        (light, words, lights.count(light)) for light, words in meanings if light in lights
+    )
+
+
+def _set_text_size(points: int) -> None:
+    """Set the text size of the whole app."""
+    font = QApplication.font()
+    font.setPointSize(points)
+    QApplication.setFont(font)
+
+
 class Bridge(QObject):
     """Carries results from helper threads to the window's thread."""
 
@@ -150,6 +176,8 @@ class Window(QWidget):
             settings_path: Where to save them.
             log: The app's log.
         """
+        # Set first, because a window keeps the text size it was made with.
+        _set_text_size(settings.font)
         super().__init__()
         self.setWindowTitle("Repo Manager")
         self._git, self._log, self._settings_path = git, log, settings_path
@@ -164,6 +192,7 @@ class Window(QWidget):
         self._shown: dict[Path, int] = {}
         self._generation = 0
         self._running = 0
+        self._started = 0
         self.syncing = False
         self._build()
         self._apply_look()
@@ -176,39 +205,68 @@ class Window(QWidget):
     # Building the window
 
     def _build(self) -> None:
-        self._folder = LongText(self._settings.folder or "No folder chosen")
+        self._folder = LongText()
+        self._show_folder(self._settings.folder)
         self._banner = QLabel()
         self._banner.setObjectName("banner")
         self._banner.setWordWrap(True)
         self._banner.setTextFormat(Qt.TextFormat.PlainText)
         self._retry = QPushButton("Retry")
         self._retry.clicked.connect(self._check_log)
-        self._list = QVBoxLayout()
-        self._list.setSpacing(8)
         self._message = Text(dim=True)
         self._message.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        inside = QWidget()
-        column = QVBoxLayout(inside)
-        column.addLayout(self._list)
-        column.addWidget(self._message)
-        column.addStretch(1)
-        self._scroll = QScrollArea(widgetResizable=True)
-        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._scroll.setWidget(inside)
-        self._report = QPlainTextEdit(readOnly=True)
-        self._report.setAccessibleName("Sync report")
-        self._report.setMaximumHeight(170)
-        self._report.hide()
-        whole = QVBoxLayout(self)
-        whole.addLayout(self._top_bar())
+        self._message.setContentsMargins(16, 48, 16, 48)
         alarm = QHBoxLayout()
         alarm.addWidget(self._banner, 1)
         alarm.addWidget(self._retry)
+        whole = QVBoxLayout(self)
+        whole.setContentsMargins(0, 0, 0, 0)
+        whole.setSpacing(0)
+        whole.addWidget(self._top_bar())
         whole.addLayout(alarm)
-        whole.addWidget(self._scroll, 1)
-        whole.addWidget(self._report)
-        whole.addLayout(self._bottom_bar())
+        whole.addWidget(self._repo_list(), 1)
+        self._meter = QProgressBar()
+        self._meter.setTextVisible(False)
+        whole.addWidget(self._meter)
+        whole.addWidget(self._report_panel())
+        whole.addWidget(self._bottom_bar())
+
+    def _repo_list(self) -> QScrollArea:
+        self._list = QVBoxLayout()
+        self._list.setSpacing(0)
+        inside = QWidget()
+        inside.setObjectName("sheet")
+        column = QVBoxLayout(inside)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addLayout(self._list)
+        column.addWidget(self._message)
+        column.addStretch(1)
+        scroll = QScrollArea(widgetResizable=True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(inside)
+        return scroll
+
+    def _report_panel(self) -> QFrame:
+        self._report = QPlainTextEdit(readOnly=True)
+        self._report.setAccessibleName("Sync report")
+        self._report.setFrameShape(QFrame.Shape.NoFrame)
+        self._report_box = QFrame()
+        self._report_box.setObjectName("top")
+        head = QHBoxLayout()
+        head.setContentsMargins(16, 8, 10, 0)
+        self._report_title = Text("Report")
+        hide = self._button("Hide", self._report_box.hide, "Hide the report")
+        hide.setProperty("quiet", True)
+        head.addWidget(self._report_title, 1)
+        head.addWidget(hide)
+        column = QVBoxLayout(self._report_box)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(2)
+        column.addLayout(head)
+        column.addWidget(self._report)
+        self._report_box.hide()
+        return self._report_box
 
     def _button(self, words: str, action: Callable[[], object], hint: str = "") -> QPushButton:
         button = QPushButton(words)
@@ -216,24 +274,39 @@ class Window(QWidget):
         button.clicked.connect(lambda: action())
         return button
 
-    def _top_bar(self) -> QHBoxLayout:
-        bar = QHBoxLayout()
+    def _top_bar(self) -> QFrame:
         self._choose = self._button("Choose folder…", self._pick_folder)
         self._refresh = self._button(
             "Refresh", self.rescan, "Look for repos and check every remote (F5)"
         )
         self._refresh.setShortcut(QKeySequence("F5"))
         self._look = self._button("", self._switch_look)
-        bar.addWidget(self._choose)
-        bar.addWidget(self._folder, 1)
-        bar.addWidget(self._refresh)
+        self._look.setProperty("quiet", True)
         smaller = self._button("A−", partial(self._change_font, -1), "Smaller text")
-        larger = self._button("A+", partial(self._change_font, 1), "Larger text")
         normal = self._button("A", partial(self._change_font, 0), "Normal text size")
-        self._short = (smaller, normal, larger)
-        for button in (*self._short, self._look):
-            bar.addWidget(button)
-        bar.addWidget(self._more_menu())
+        larger = self._button("A+", partial(self._change_font, 1), "Larger text")
+        self._folder_name = Text("Repo Manager")
+        self._tally = QHBoxLayout()
+        self._tally.setSpacing(6)
+        first, second = QHBoxLayout(), QHBoxLayout()
+        first.setSpacing(8)
+        first.addWidget(self._folder_name)
+        first.addSpacing(10)
+        first.addLayout(self._tally)
+        first.addStretch(1)
+        for widget in (joined((smaller, normal, larger)), self._look, self._more_menu()):
+            first.addWidget(widget)
+        second.setSpacing(8)
+        second.addWidget(self._folder, 1)
+        second.addWidget(self._choose)
+        second.addWidget(self._refresh)
+        bar = QFrame()
+        bar.setObjectName("top")
+        column = QVBoxLayout(bar)
+        column.setContentsMargins(16, 12, 12, 12)
+        column.setSpacing(6)
+        column.addLayout(first)
+        column.addLayout(second)
         return bar
 
     def _more_menu(self) -> QToolButton:
@@ -245,45 +318,57 @@ class Window(QWidget):
         menu.addAction("Save diagnostics", self._diagnostics)
         more = QToolButton()
         more.setText("Logs")
+        more.setProperty("quiet", True)
         more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         more.setMenu(menu)
         return more
 
-    def _bottom_bar(self) -> QHBoxLayout:
-        bar = QHBoxLayout()
+    def _bottom_bar(self) -> QFrame:
         self._sync = self._button("Sync", self.sync, "Pull, merge and push every ticked repo")
         self._sync.setObjectName("sync")
         self._progress = Text(dim=True)
-        groups: tuple[tuple[str, str, Callable[[], None], str], ...] = (
-            ("Repos", "All", partial(self._include_all, True), "Tick every repo"),
-            ("", "None", partial(self._include_all, False), "Untick every repo"),
-            ("Remotes", "All", partial(self._tick_all, True), "Tick every remote"),
-            ("", "None", partial(self._tick_all, False), "Untick every remote"),
+        local, remote = Winner.LOCAL, Winner.REMOTE
+        groups: tuple[tuple[str, tuple[tuple[str, Callable[[], None], str], ...]], ...] = (
+            (
+                "Repos",
+                (
+                    ("All", partial(self._include_all, True), "Tick every repo"),
+                    ("None", partial(self._include_all, False), "Untick every repo"),
+                ),
+            ),
+            (
+                "Remotes",
+                (
+                    ("All", partial(self._tick_all, True), "Tick every remote"),
+                    ("None", partial(self._tick_all, False), "Untick every remote"),
+                ),
+            ),
             (
                 "Conflicts",
-                "All Local",
-                partial(self._all_winner, Winner.LOCAL),
-                "Always keep local files",
-            ),
-            (
-                "",
-                "All Remote",
-                partial(self._all_winner, Winner.REMOTE),
-                "Always keep remote files",
+                (
+                    ("All Local", partial(self._all_winner, local), "Always keep local files"),
+                    ("All Remote", partial(self._all_winner, remote), "Always keep remote files"),
+                ),
             ),
         )
-        self._bulk: list[QPushButton] = []
-        for title, words, action, hint in groups:
-            if title:
-                bar.addSpacing(12 if self._bulk else 0)
-                bar.addWidget(Text(title))
-            button = self._button(words, action, hint)
-            button.setAccessibleName(hint)
-            self._bulk.append(button)
-            bar.addWidget(button)
-        bar.addStretch(1)
-        bar.addWidget(self._progress)
-        bar.addWidget(self._sync)
+        bar = QFrame()
+        bar.setObjectName("bar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(16, 12, 12, 12)
+        row.setSpacing(8)
+        self._bulk: tuple[QPushButton, ...] = ()
+        for title, parts in groups:
+            buttons = tuple(self._button(*part) for part in parts)
+            for button in buttons:
+                button.setAccessibleName(button.toolTip())
+            self._bulk = (*self._bulk, *buttons)
+            row.addWidget(Text(title, dim=True))
+            row.addWidget(joined(buttons))
+            row.addSpacing(12)
+        row.addStretch(1)
+        row.addWidget(self._progress)
+        row.addSpacing(6)
+        row.addWidget(self._sync)
         return bar
 
     # Running work on helper threads
@@ -291,6 +376,7 @@ class Window(QWidget):
     def _run(self, work: Callable[[], object], then: Callable[[object], None]) -> None:
         """Run work on a helper thread, then hand its result over on this thread."""
         self._running += 1
+        self._started += 1
         self._submit(work, partial(self._finished, then))
         self._show_busy()
 
@@ -310,16 +396,22 @@ class Window(QWidget):
         finally:
             if self._running == 0:
                 self.syncing = False
+                self._started = 0
             self._show_busy()
 
     def _show_busy(self) -> None:
         busy, halted = self._running > 0, self._log.file.halted
         for button in (self._sync, self._refresh, self._choose):
             button.setEnabled(not busy and not halted)
-        for widget in (*self._sections.values(), *self._bulk):
-            widget.setEnabled(not self.syncing and not halted)
+        locked = self.syncing or halted
+        for button in self._bulk:
+            button.setEnabled(not locked)
+        for section in self._sections.values():
+            section.lock(locked)
         doing = "Syncing" if self.syncing else "Checking"
         self._progress.setText(f"{doing}… {self._running} left" if busy else "")
+        self._meter.setRange(0, max(1, self._started))
+        self._meter.setValue(self._started - self._running)
 
     # Folder and reading
 
@@ -337,10 +429,35 @@ class Window(QWidget):
     def open_folder(self, folder: Path) -> None:
         """Find the repos in a folder and show them."""
         self._change(replace(self._settings, folder=str(folder)))
-        self._folder.show_text(str(folder))
+        self._show_folder(str(folder))
         self._generation += 1
-        self._message.setText("Looking for repos…")
+        self._message.setText("" if self._sections else "Looking for repos…")
         self._run(partial(find_repos, folder), partial(self._found, folder, self._generation))
+
+    def _show_folder(self, folder: str) -> None:
+        self._folder.show_text(folder or "Choose the folder that holds your git repos")
+
+    def _show_tally(self) -> None:
+        """Show how many repos have each light."""
+        while (item := self._tally.takeAt(0)) is not None:
+            if (old := item.widget()) is not None:
+                old.hide()
+                old.deleteLater()
+        size = max(14, self.fontMetrics().height())
+        for light, words, number in tally(
+            tuple(
+                repo_light(state, self._prefs(path).ticked)[0]
+                if isinstance(state, RepoState)
+                else Light.GREY
+                for path, state in self._states.items()
+            )
+        ):
+            picture, total = QLabel(), Text(str(number))
+            picture.setPixmap(lamp(light, size))
+            total.setContentsMargins(0, 0, 8, 0)
+            for widget in (picture, total):
+                widget.setToolTip(f"{count(number, 'repo')}: {words}")
+                self._tally.addWidget(widget)
 
     def _found(self, folder: Path, generation: int, result: object) -> None:
         if generation != self._generation or not isinstance(result, tuple):
@@ -356,6 +473,8 @@ class Window(QWidget):
             self._list.insertWidget(place, self._sections[path])
             self._read(path)
             self._refresh_repo(path)
+        self._show_tally()
+        self._message.setVisible(not repos)
         words = "No git repos here, or in the three levels of folders below it."
         self._message.setText("" if repos else words)
 
@@ -434,6 +553,7 @@ class Window(QWidget):
 
     def _draw(self, path: Path) -> None:
         self._sections[path].show_repo(self._states.get(path), self._prefs(path))
+        self._show_tally()
 
     # The user's choices
 
@@ -498,7 +618,7 @@ class Window(QWidget):
     def sync(self) -> None:
         """Sync every included repo."""
         chosen = tuple(path for path in self._sections if self._prefs(path).included)
-        self._report.setVisible(True)
+        self._report_box.show()
         self._report.setPlainText("" if chosen else "No repo is ticked.")
         if not chosen:
             return
@@ -533,16 +653,17 @@ class Window(QWidget):
             return
         dark = self._is_dark()
         colors = DARK_LOOK if dark else LIGHT_LOOK
+        _set_text_size(self._settings.font)
         font = app.font()
-        font.setPointSize(self._settings.font)
-        app.setFont(font)
         app.setPalette(palette(colors))
         app.setStyleSheet(style_sheet(colors))
-        self._look.setText("Light" if dark else "Dark")
+        self._look.setText("Light look" if dark else "Dark look")
         self._look.setToolTip(f"Switch to the {'light' if dark else 'dark'} look")
-        # Qt gives every button room for a long word; these hold one or two letters.
-        for button in self._short:
-            button.setFixedWidth(button.fontMetrics().horizontalAdvance("A+") + 22)
+        self._folder_name.setFont(sized(font, 5, QFont.Weight.DemiBold))
+        self._report.setFixedHeight(QFontMetrics(font).lineSpacing() * 8 + 12)
+        self._report_title.setFont(sized(font, 0, QFont.Weight.DemiBold))
+        self._sync.setFont(sized(font, 1, QFont.Weight.DemiBold))
+        self._show_tally()
         for path in self._sections:
             self._draw(path)
 
@@ -584,7 +705,7 @@ class Window(QWidget):
             )
         )
         saved = save_diagnostics(self._log.file.folder, about + "\n", datetime.now())
-        self._report.show()
+        self._report_box.show()
         problem = isinstance(saved, str)
         self._report.appendPlainText(f"{'Not saved' if problem else 'Diagnostics saved'}: {saved}")
 
@@ -592,7 +713,7 @@ class Window(QWidget):
         problem = save_settings(self._settings_path, self._settings)
         if problem:
             self._log.warn("settings.save_failed", "Settings weren't saved", reason=problem)
-            self._report.show()
+            self._report_box.show()
             self._report.appendPlainText(f"Your choices can't be saved: {problem}")
 
     def reread_all(self) -> None:

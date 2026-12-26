@@ -18,6 +18,9 @@ repo-manager = "repo_manager.__main__:main"
 [tool.setuptools]
 packages = ["repo_manager"]
 
+[tool.setuptools.package-data]
+repo_manager = ["fonts/*", "*.svg"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

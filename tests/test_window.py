@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QFontInfo
 from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QPushButton
 from pytestqt.qtbot import QtBot
 
@@ -15,10 +16,11 @@ from repo_manager.__main__ import git_problem
 from repo_manager.applog import Limits, Log, LogFile
 from repo_manager.files import load_settings
 from repo_manager.git import run_git
-from repo_manager.model import RepoState, Winner
+from repo_manager.model import Light, RepoState, Winner
 from repo_manager.prefs import Settings
 from repo_manager.section import AddRemote
-from repo_manager.window import Window
+from repo_manager.theme import app_icon, load_font
+from repo_manager.window import Window, tally
 
 from .helpers import bare, g, new_repo, remote_edit, save, with_remotes
 
@@ -155,3 +157,23 @@ def test_full_logs_stop_the_app(window: Window, tmp_path: Path) -> None:
 def test_git_version() -> None:
     assert git_problem("git version 2.52.0") == ""
     assert git_problem("git version 2.30.1") and git_problem("")
+
+
+def test_tally_counts_worst_first() -> None:
+    lights = (Light.GREEN, Light.RED, Light.GREEN)
+    assert [(light, n) for light, _, n in tally(lights)] == [(Light.RED, 1), (Light.GREEN, 2)]
+
+
+def test_choices_are_locked_during_a_sync(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path / "home", ("origin", "lab"), {"f": "0\n"})
+    opened(qtbot, window, repo)
+    ticks = window._sections[repo].findChildren(QCheckBox)
+    window.sync()
+    assert not any(tick.isEnabled() for tick in ticks)
+    idle(qtbot, window)
+    assert all(tick.isEnabled() for tick in window._sections[repo].findChildren(QCheckBox))
+
+
+def test_bundled_font_and_icon_load(qtbot: QtBot) -> None:
+    assert QFontInfo(load_font()).family() == "Figtree"
+    assert not app_icon().isNull()

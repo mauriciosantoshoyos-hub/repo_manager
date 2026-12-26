@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from .applog import Limits, Log, LogFile
 from .files import load_settings, log_folder, settings_file
 from .git import run_git
+from .theme import app_icon, load_font
 from .window import Window
 
 OLDEST_GIT = (2, 40)
@@ -60,6 +61,8 @@ def main() -> None:
     app.setOrganizationName("repo-manager")
     app.setDesktopFileName("repo-manager")
     app.setStyle("Fusion")
+    app.setFont(load_font())
+    app.setWindowIcon(app_icon())
     log = Log(LogFile(log_folder(os.environ), Limits()))
     _show_crashes(log)
     problem = git_problem(run_git(Path("/"), ["--version"]).out)

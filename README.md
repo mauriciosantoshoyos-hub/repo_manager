@@ -33,6 +33,11 @@ doesn't undo what was already pushed.
 - Choices: `~/.config/repo-manager/settings.json`
 - Logs: `~/.local/state/repo-manager/`
 
+## Font
+
+The text is set in Figtree, included under the SIL Open Font License
+(`repo_manager/fonts/OFL.txt`).
+
 ## Test
 
 ```

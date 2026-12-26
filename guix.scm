@@ -31,7 +31,9 @@
         (add-after 'install 'install-desktop-file
           (lambda _
             (install-file "repo-manager.desktop"
-                          (string-append #$output "/share/applications"))))
+                          (string-append #$output "/share/applications"))
+            (install-file "repo_manager/repo-manager.svg"
+                          (string-append #$output "/share/icons/hicolor/scalable/apps"))))
         (add-after 'wrap 'find-git
           (lambda _
             ;; A suffix, so the git and ssh you already use are preferred.

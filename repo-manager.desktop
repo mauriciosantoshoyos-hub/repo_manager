@@ -3,6 +3,6 @@ Type=Application
 Name=Repo Manager
 Comment=See and sync every git repo in a folder
 Exec=repo-manager
-Icon=folder-remote
+Icon=repo-manager
 Terminal=false
 Categories=Development;RevisionControl;
