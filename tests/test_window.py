@@ -368,3 +368,33 @@ def test_collapsed_repo_shows_who_wins_conflicts(
     assert first._winner_mark.isVisible()
     assert first._brief.text() != second._brief.text()
     assert first._winner_mark.x() == second._winner_mark.x() < first._brief.x()
+
+
+def test_statuses_stay_lined_up_through_a_sync(
+    qtbot: QtBot, window: Window, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    repos = [with_remotes(home / name, ("origin",), {"f": "0\n"}) for name in "abcd"]
+    save(repos[1], "mine", {"f": "1\n"})
+    opened(qtbot, window, home)
+    window._fold_all(True)
+    qtbot.wait(100)
+
+    def edges() -> set[int]:
+        return {window._sections[path]._winner_mark.x() for path in repos}
+
+    usual = edges()
+    assert len(usual) == 1
+    window.sync()
+    idle(qtbot, window)
+    qtbot.wait(100)
+    assert edges() == usual
+    # An unusually long status widens every row, and they all go back when it is gone.
+    window._sections[repos[2]]._brief.setText("An unusually long status that needs much more room")
+    window._line_up()
+    qtbot.wait(100)
+    assert len(edges()) == 1 and edges() != usual
+    window._sections[repos[2]]._brief.setText("Up to date")
+    window._line_up()
+    qtbot.wait(100)
+    assert edges() == usual

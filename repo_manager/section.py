@@ -36,7 +36,7 @@ from .model import GitFail, Light, RemoteState, RepoState, Winner
 from .prefs import RepoPrefs, priority_letter
 from .read import remote_problem
 from .server import Host, Server, guess_host, parse_address, seen
-from .status import commit_text, remote_light, repo_light
+from .status import USUAL_STATUSES, commit_text, remote_light, repo_light
 from .theme import lamp, sized, tip
 
 
@@ -314,12 +314,15 @@ class Section(QFrame):
         self._grid.setColumnMinimumWidth(3, max(width, self._badge_size()) if remotes else 0)
 
     def brief_width(self) -> int:
-        """Return how wide the status is when it shows on the title line."""
-        return QFontMetrics(QApplication.font()).horizontalAdvance(self._brief.text()) + 2
+        """Return how much room the title line's status needs, now or after a usual change."""
+        metrics = QFontMetrics(QApplication.font())
+        words = (self._brief.text(), *USUAL_STATUSES)
+        return max(metrics.horizontalAdvance(text) for text in words) + 2
 
     def reserve_brief(self, width: int) -> None:
         """Keep this much room for that status, so it lines up across repos."""
-        self._brief.setMinimumWidth(width)
+        # Not a minimum width: a label remembers its largest one and wouldn't shrink again.
+        self._brief.setFixedWidth(width)
 
     def _badge_size(self) -> int:
         return self._stop_size() + 2
