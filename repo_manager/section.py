@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .commit import Kind
 from .controls import AddNode, Choice, Fold, LinkText, LongText, Text, Tick, Title, joined
 from .helptext import topic_for
 from .icons import folder_icon, host_icon, seen_icon, winner_icon
@@ -144,6 +145,7 @@ class Section(QFrame):
     edit_clicked = Signal(str)
     collapsed = Signal(bool)
     help_clicked = Signal(str)
+    saving = Signal(object, bool)
 
     _FIRST_REMOTE, _ADD, _RESULT = 2, 98, 99
 
@@ -198,6 +200,12 @@ class Section(QFrame):
         self._sync.setAccessibleName(f"Sync {name}")
         self._conflict = Text("On conflict keep", dim=True)
         self._winner_switch = joined((self._local, self._remote))
+        self._saves = {kind: Tick() for kind in Kind}
+        self._save_words = Text("Sync commits", dim=True)
+        for kind, tick in self._saves.items():
+            tick.setToolTip(f"Commit {kind.value} files before syncing")
+            tick.setAccessibleName(f"Commit {kind.value} files of {name} before syncing")
+        self._save_box = QWidget()
         self._arrange(LongText(place, dim=True))
         self._connect()
 
@@ -224,6 +232,12 @@ class Section(QFrame):
         under.setContentsMargins(0, 0, 0, 4)
         under.addWidget(self._status)
         under.addWidget(self._commit, 1)
+        under.addWidget(self._save_box)
+        saves = QHBoxLayout(self._save_box)
+        saves.setContentsMargins(0, 0, 0, 0)
+        saves.setSpacing(10)
+        for widget in (self._save_words, *self._saves.values()):
+            saves.addWidget(widget)
         left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         grid.addWidget(self._fold, 0, 0)
         grid.addWidget(self._include, 0, 1)
@@ -245,6 +259,8 @@ class Section(QFrame):
         self._remote.clicked.connect(lambda: self.winner.emit(Winner.REMOTE))
         self._branch.activated.connect(lambda i: self.branch.emit(self._branch.itemData(i)))
         self._add.clicked.connect(self.add_clicked)
+        for kind, tick in self._saves.items():
+            tick.clicked.connect(lambda on, which=kind: self.saving.emit(which, on))
         self._sync.clicked.connect(self.sync_clicked)
         self._fix.clicked.connect(lambda: self.help_clicked.emit(self._fix_topic))
         self._fold.clicked.connect(self.collapsed)
@@ -267,6 +283,7 @@ class Section(QFrame):
         self._local.setChecked(prefs.winner is Winner.LOCAL)
         self._remote.setChecked(prefs.winner is Winner.REMOTE)
         self._show_winner(prefs.winner)
+        self._show_saves(state if isinstance(state, RepoState) else None, prefs)
         self._ready = isinstance(state, RepoState)
         if isinstance(state, RepoState):
             self._show_light(*repo_light(state, prefs.ticked))
@@ -290,6 +307,7 @@ class Section(QFrame):
             self._winner_switch,
             self._status,
             self._commit,
+            self._save_box,
             self._add,
             *self._cells,
         )
@@ -310,7 +328,8 @@ class Section(QFrame):
         self._locked, self._can_sync = locked, can_sync
         self._sync.setEnabled(self._ready and can_sync)
         self._include.setEnabled(not locked)
-        for widget in (self._branch, self._add, self._local, self._remote):
+        choices = (self._branch, self._add, self._local, self._remote, *self._saves.values())
+        for widget in choices:
             widget.setEnabled(self._ready and not locked)
         for cell in self._cells:
             if isinstance(cell, Tick | Choice | QPushButton):
@@ -407,6 +426,15 @@ class Section(QFrame):
         self._lamp.setToolTip(tip(words))
         self._status.setText(words)
         self._brief.setText(words)
+
+    def _show_saves(self, state: RepoState | None, prefs: RepoPrefs) -> None:
+        """Show which files Sync commits, and how many of each kind there are now."""
+        modified, new = (state.changes - state.new, state.new) if state else (0, 0)
+        for kind, number in ((Kind.MODIFIED, modified), (Kind.NEW, new)):
+            tick = self._saves[kind]
+            tick.setText(kind.value.capitalize() + (f" ({number})" if number else ""))
+            tick.setChecked(prefs.saving.has(kind))
+            tick.updateGeometry()
 
     def _show_winner(self, winner: Winner) -> None:
         """Show which side wins conflicts, for when the Local/Remote switch is hidden."""
@@ -568,6 +596,7 @@ class Section(QFrame):
             "keep": self._winner_switch,
             "status": self._status,
             "commit": self._commit,
+            "saves": self._save_box,
             "add": self._add,
             **dict(zip(names, self._cells, strict=False)),
         }

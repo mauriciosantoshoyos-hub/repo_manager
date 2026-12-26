@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .commit import Kind, parse_changes
 from .git import NETWORK_TIMEOUT, Git, failure, hide_login, with_login
 from .model import Branch, Commit, Contact, Contacts, GitFail, RemoteState, RepoState
 
@@ -31,17 +32,6 @@ def parse_branches(text: str) -> tuple[Branch, ...]:
     """Return the branches listed by for-each-ref in our format, one per line."""
     rows = (line.split("\0") for line in text.split("\n") if line)
     return tuple(Branch(r[0], Commit(r[1], r[2], r[3], r[4])) for r in rows if len(r) == 5)
-
-
-def count_changes(text: str) -> int:
-    """Return how many files "status --porcelain -z" lists, counting a rename once."""
-    fields = [field for field in text.split("\0") if field]
-    total, index = 0, 0
-    while index < len(fields):
-        total += 1
-        # A rename or copy is followed by one more field holding its old name.
-        index += 2 if fields[index][0] in "RC" or fields[index][1] in "RC" else 1
-    return total
 
 
 def choose_branch(
@@ -118,6 +108,7 @@ def read_repo(git: Git, repo: Path, wanted: str | None, contacts: Contacts) -> R
     listing = git(repo, ["for-each-ref", f"--format={_BRANCH_FORMAT}", "refs/heads"])
     if listing.code != 0:
         return failure("read", listing)
+    changes = parse_changes(status.out)
     head = git(repo, ["symbolic-ref", "--quiet", "--short", "HEAD"])
     checked_out = head.out.strip() or None
     branches = parse_branches(listing.out)
@@ -127,7 +118,9 @@ def read_repo(git: Git, repo: Path, wanted: str | None, contacts: Contacts) -> R
         checked_out=checked_out,
         branch=branch,
         branches=branches,
-        changes=count_changes(status.out),
+        changes=len(changes),
+        new=sum(change.kind is Kind.NEW for change in changes),
+        unsettled=sum(change.unsettled for change in changes),
         operation=_operation(Path(git_dir.out.rstrip("\n"))),
         remotes=tuple(
             _read_remote(git, repo, name, branch, contacts) for name in remote_names(git, repo)

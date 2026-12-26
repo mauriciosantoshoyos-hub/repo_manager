@@ -113,14 +113,15 @@ class LongText(Text):
 
 
 class Tick(QCheckBox):
-    """A checkbox without words, drawn to match the rest."""
+    """A checkbox, with or without words, drawn to match the rest."""
 
     def _side(self) -> int:
         return max(16, round(self.fontMetrics().height() * 0.95))
 
     def sizeHint(self) -> QSize:
-        """Return the box's size with a little room around it for easier clicking."""
-        return QSize(self._side() + 6, self._side() + 6)
+        """Return the box's size with a little room around it, and room for the words."""
+        words = self.fontMetrics().horizontalAdvance(self.text())
+        return QSize(self._side() + 6 + (words + 6 if words else 0), self._side() + 6)
 
     def hitButton(self, pos: object) -> bool:
         """Accept a click anywhere on the control."""
@@ -133,7 +134,13 @@ class Tick(QCheckBox):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if not self.isEnabled():
             painter.setOpacity(0.45)
-        painter.translate((self.width() - side) / 2, (self.height() - side) / 2)
+        if self.text():
+            painter.setPen(colors.color(_ROLE.WindowText))
+            room = self.rect().adjusted(side + 9, 0, 0, 0)
+            painter.drawText(room, Qt.AlignmentFlag.AlignVCenter, self.text())
+        painter.translate(
+            3 if self.text() else (self.width() - side) / 2, (self.height() - side) / 2
+        )
         on, lively = self.isChecked(), self.underMouse() or self.hasFocus()
         edge = colors.color(_ROLE.Highlight if on or lively else _ROLE.PlaceholderText)
         painter.setPen(QPen(edge, 1.4))

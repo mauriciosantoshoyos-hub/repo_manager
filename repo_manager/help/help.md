@@ -14,7 +14,9 @@ three levels of folders below it.
 2. Look at the lights. Green needs nothing from you.
 3. Tick the repos and the remotes you want to sync.
 4. Press the big **Sync** button, or the small one beside a single repo.
-5. Read the report at the bottom. When something went wrong, it has a **How to fix this** link.
+5. Before the first sync, check **Sync commits** on each open repo. It's on, so files you haven't
+committed are saved and sent too.
+6. Read the report at the bottom. When something went wrong, it has a **How to fix this** link.
 
 At first, every repo is ticked, but only its first remote is. Nothing is pushed to your other remotes
 until you tick them.
@@ -22,7 +24,8 @@ until you tick them.
 ## The lights {#lights}
 - **Green:** saved, and the same as every ticked remote.
 - **Amber:** saved on this computer, but a ticked remote has something different.
-- **Red:** there are files you haven't saved to git yet, or a merge isn't finished.
+- **Red:** there are files you haven't saved to git yet, or a merge isn't finished. Sync can save the
+files for you.
 - **Grey:** the app can't tell, usually because a remote didn't answer.
 
 The app checks your files again when you come back to its window. It only asks the remotes when it
@@ -51,12 +54,27 @@ Rows only move when you sort or filter, and when a check or a sync is done.
 ## What Sync does {#sync}
 For each repo, on the branch picked in its dropdown:
 
-1. A repo with a red light is skipped, so half-finished work is never sent.
+1. Your modified and new files are committed, if they're ticked under **Sync commits**.
 2. The newest version is brought in from each ticked remote and merged with yours.
 3. The result is pushed to every ticked remote.
 
 Sync never forces a push. If a merge can't be settled, or a remote's history was rewritten, nothing in
 that repo changes.
+
+## Which files Sync commits {#commits}
+Each open repo has two ticks beside **Sync commits**. Both start on:
+
+- **Modified:** files git already knows that you changed, renamed or deleted.
+- **New:** files git has never saved. Files listed in `.gitignore` don't count.
+
+The number beside each is how many there are now. The commit's message names the files, such as
+`Update report.md; add chart.png`.
+
+**If you untick one,** a repo that has files of that kind is skipped until you deal with them. That way,
+half of your work is never sent without the other half.
+
+Sync stops and asks you about some files instead of committing them: see
+[Sync didn't commit a file](#held-back). It also only commits to the branch you have checked out.
 
 ## When files conflict {#conflicts}
 A conflict is when you and a remote changed the same part of the same file. **On conflict keep** says
@@ -267,7 +285,11 @@ whole sync, see [Undo a sync](#undo).
 ## Unsaved or untracked files {#unsaved}
 **You see:** a red light, and `Skipped: 2 unsaved or untracked files`
 
-**Why:** Sync only sends work you have saved to git, called a commit.
+**Why:** Sync only sends work that is saved to git, called a commit. It can do that for you, but not
+when that kind of file is unticked, or when another branch is checked out than the one you picked.
+
+The easiest fix is to tick **Modified** and **New** beside **Sync commits**, then sync again. To decide
+file by file instead:
 
 1. See which files they are:
 
@@ -304,8 +326,31 @@ git commit -m "Ignore the log"
 git restore path/to/file
 ```
 
+## Sync didn't commit a file {#held-back}
+**You see:** `looks private`, `is over 100 MB` or `is a repo inside this one`
+
+**Why:** once a file is pushed, it's hard to take back. So Sync leaves these for you to decide, and
+commits nothing in that repo until you do.
+
+1. **If git should never save it,** such as a password file, a download or another repo, ignore it. Then
+sync again:
+
+```
+cd ~/projects/my-repo
+echo ".env" >> .gitignore
+```
+
+2. **If it's safe to send,** stage it yourself. Sync then commits it with the rest:
+
+```
+git add .env
+```
+
+GitHub refuses files over 100 MB, so staging one of those only helps with other servers.
+
 ## Unfinished merge or rebase {#unfinished}
-**You see:** `Unfinished merge`, or the same with rebase, cherry-pick, revert or bisect.
+**You see:** `Unfinished merge`, or the same with rebase, cherry-pick, revert or bisect. Or a file has
+an `unsettled conflict`.
 
 **Why:** someone started it in a terminal or an editor and didn't finish.
 
@@ -659,7 +704,8 @@ A change goes through four places:
 3. **Committed:** saved in the history on your computer.
 4. **Remote:** a copy on a server.
 
-Sync does the last step for you, in both directions. The first two are always yours to do.
+Sync does the last step for you, in both directions. It can also do the first two, for the files ticked
+under [Sync commits](#commits).
 
 ## The words {#words}
 - **Commit:** one saved version, with a message, a date and a name.
@@ -692,6 +738,7 @@ git commit -m "Fix the date on the invoice"
 
 4. Press **Sync**.
 
+You can skip step 3 and let Sync commit for you, but a message of your own says why you made the change.
 Small, frequent commits are easier to understand and easier to undo.
 
 ## Start a new repo {#new-repo}

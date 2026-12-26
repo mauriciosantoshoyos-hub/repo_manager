@@ -14,6 +14,7 @@ from pytestqt.qtbot import QtBot
 
 from repo_manager.__main__ import git_problem
 from repo_manager.applog import Limits, Log, LogFile
+from repo_manager.commit import Saving
 from repo_manager.controls import LinkText
 from repo_manager.files import load_settings
 from repo_manager.git import run_git
@@ -614,7 +615,7 @@ def test_filter_shows_less_and_limits_the_big_buttons(
     qtbot.wait(50)
     assert on_screen(window) == [two]
     assert window._sync.text() == "Sync shown"
-    assert window._progress.text() == "1 of 3 shown"
+    assert window._progress.text() == "1 of 3"
     click(qtbot, window, "All Remote")
     qtbot.mouseClick(window._sync, Qt.MouseButton.LeftButton)  # type: ignore[no-untyped-call]  # pytest-qt
     # It stays in sight while it syncs, although it stops matching part of the way through.
@@ -643,3 +644,32 @@ def test_another_folder_while_sorted_and_filtered(
     window._sort(Column.STATUS)
     idle(qtbot, window)
     assert on_screen(window) == [other]
+
+
+def test_commit_ticks(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path / "home", ("origin",), {"f": "0\n"})
+    (repo / "f").write_text("1\n")
+    (repo / "n1").write_text("1\n")
+    (repo / "n2").write_text("1\n")
+    opened(qtbot, window, tmp_path / "home")
+    modified, new = window._sections[repo]._saves.values()
+    assert (modified.text(), new.text()) == ("Modified (1)", "New (2)")
+    assert modified.isChecked() and new.isChecked()
+    qtbot.mouseClick(new, Qt.MouseButton.LeftButton)  # type: ignore[no-untyped-call]  # pytest-qt
+    qtbot.wait(50)
+    assert window._prefs(repo).saving == Saving(True, False)
+    window.sync()
+    idle(qtbot, window)
+    assert "Skipped: 3 unsaved or untracked files" in window._report.toPlainText()
+    window._bottom.saving.emit(True)
+    window.sync()
+    idle(qtbot, window)
+    assert "Committed 1 modified and 2 new files" in window._report.toPlainText()
+    assert "Up to date" in words_in(window, repo)
+    assert (modified.text(), new.text()) == ("Modified", "New")
+    click(qtbot, window, "None", 2)
+    qtbot.wait(50)
+    assert window._prefs(repo).saving == Saving(False, False)
+    window._fold_all(True)
+    qtbot.wait(50)
+    assert not modified.isVisible()

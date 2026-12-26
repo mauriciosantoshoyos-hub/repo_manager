@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from repo_manager.commit import Saving
 from repo_manager.git import run_git
 from repo_manager.model import GitFail, RepoState, SyncReport, Winner
 from repo_manager.read import read_repo
 from repo_manager.sync import sync_repo
 
+NOTHING = Saving(False, False)
 _ENV = {
     "GIT_CONFIG_GLOBAL": "/dev/null",
     "GIT_CONFIG_NOSYSTEM": "1",
@@ -87,7 +89,12 @@ def state_of(repo: Path, branch: str | None = None) -> RepoState:
 
 
 def sync(
-    repo: Path, ticked: tuple[str, ...], winner: Winner, branch: str | None = None
+    repo: Path,
+    ticked: tuple[str, ...],
+    winner: Winner,
+    branch: str | None = None,
+    saving: Saving = NOTHING,
 ) -> SyncReport:
-    """Sync a repo with a fixed time stamp."""
-    return sync_repo(run_git, state_of(repo, branch), ticked, winner, "2026-12-26T090000")
+    """Sync a repo with a fixed time stamp, committing nothing unless told to."""
+    state = state_of(repo, branch)
+    return sync_repo(run_git, state, ticked, winner, "2026-12-26T090000", saving)

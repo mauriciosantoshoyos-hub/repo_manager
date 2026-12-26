@@ -17,6 +17,14 @@ from repo_manager.applog import (
     save_diagnostics,
     to_delete,
 )
+from repo_manager.commit import (
+    Kind,
+    Saving,
+    commit_message,
+    committed_words,
+    looks_private,
+    parse_changes,
+)
 from repo_manager.files import load_settings, save_settings
 from repo_manager.git import git_environment, hide_login, run_git, with_login
 from repo_manager.listing import Column, Order, Row, in_order, matches, next_order
@@ -31,11 +39,11 @@ from repo_manager.prefs import (
     with_new_remote,
     with_priority,
     with_renamed_remote,
+    with_saving,
     with_tick,
 )
 from repo_manager.read import (
     add_remote,
-    count_changes,
     edit_remote,
     fetch_all,
     read_repo,
@@ -115,8 +123,19 @@ def test_unfinished_merge_and_empty_and_broken(tmp_path: Path) -> None:
     assert isinstance(read_repo(run_git, tmp_path / "bad", None, {}), GitFail)
 
 
-def test_count_changes() -> None:
-    assert count_changes("R  new\0old\0?? x\0 M y\0") == 3
+def test_parse_changes() -> None:
+    text = "R  new\0old\0?? x\0 M y\0A  z\0AM w\0 D gone\0UU both\0"
+    changes = parse_changes(text)
+    assert [(c.path, c.kind.value, c.verb, c.waiting) for c in changes] == [
+        ("new", "modified", "rename", False),
+        ("x", "new", "add", True),
+        ("y", "modified", "update", True),
+        ("z", "new", "add", False),
+        ("w", "new", "add", True),
+        ("gone", "modified", "delete", True),
+        ("both", "modified", "update", True),
+    ]
+    assert [c.unsettled for c in changes].count(True) == 1
 
 
 def test_add_remote(tmp_path: Path) -> None:
@@ -154,7 +173,9 @@ def test_prefs() -> None:
 
 
 def test_settings_round_trip(tmp_path: Path) -> None:
-    prefs = RepoPrefs(False, Winner.REMOTE, "dev", ("b", "a"), frozenset({"a"}), True)
+    prefs = RepoPrefs(
+        False, Winner.REMOTE, "dev", ("b", "a"), frozenset({"a"}), True, Saving(False, True)
+    )
     order = Order(Column.STATUS, True)
     settings = Settings("/x", 12, True, order, {"/x/r": prefs})
     path = tmp_path / "deep/settings.json"
@@ -277,3 +298,28 @@ def test_filter() -> None:
 def test_odd_saved_order() -> None:
     for text in ('{"order": 3}', '{"order": {"column": "nope"}}', "{}"):
         assert from_json(text) == Settings()
+
+
+def test_commit_messages() -> None:
+    few = parse_changes(" M docs/a.md\0?? src/b.py\0 M c\0 D d\0")
+    title, _, *body = commit_message(few).splitlines()
+    assert title == "Update a.md, c; add b.py; delete d"
+    assert body == ["update docs/a.md", "add src/b.py", "update c", "delete d"]
+    assert committed_words(few) == "Committed 3 modified and 1 new file"
+    many = parse_changes("".join(f"?? a-rather-long-name-{n}\0" for n in range(60)))
+    lines = commit_message(many).splitlines()
+    assert lines[0] == "Add 60 files" and lines[-1] == "and 10 more"
+    assert committed_words(many[:1]) == "Committed 1 new file"
+
+
+def test_private_names() -> None:
+    for path in (".env", "a/.env.local", "id_ed25519", "x/server.KEY", "c.pem", "p.kdbx"):
+        assert looks_private(path), path
+    for path in (".env.example", "id_ed25519.pub", "keys.py", "env", "monkey", ".environment"):
+        assert not looks_private(path), path
+
+
+def test_saving_is_on_unless_turned_off() -> None:
+    assert from_json('{"repos": {"/a": {}}}') == Settings(repos={"/a": RepoPrefs()})
+    assert RepoPrefs().saving == Saving(True, True)
+    assert with_saving(RepoPrefs(), Kind.NEW, False).saving == Saving(True, False)

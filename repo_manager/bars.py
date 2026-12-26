@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QFrame,
@@ -214,6 +214,7 @@ class BottomBar(QFrame):
     included = Signal(bool)
     ticked = Signal(bool)
     winner = Signal(object)
+    saving = Signal(bool)
 
     def __init__(self) -> None:
         """Build the bar."""
@@ -221,7 +222,8 @@ class BottomBar(QFrame):
         self.setObjectName("bar")
         self.sync = QPushButton("Sync")
         self.sync.setObjectName("sync")
-        self.progress = Text(dim=True)
+        self.progress = LongText(dim=True)
+        self.progress.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.show_filtered(False)
         repos = (_button("All", "Tick every repo"), _button("None", "Untick every repo"))
         remotes = (_button("All", "Tick every remote"), _button("None", "Untick every remote"))
@@ -229,7 +231,11 @@ class BottomBar(QFrame):
             _button("All Local", "Always keep local files"),
             _button("All Remote", "Always keep remote files"),
         )
-        self.bulk = (*repos, *remotes, *sides)
+        saves = (
+            _button("All", "Commit modified and new files before syncing"),
+            _button("None", "Never commit files, and skip repos that have unsaved ones"),
+        )
+        self.bulk = (*repos, *remotes, *sides, *saves)
         for button in self.bulk:
             button.setAccessibleName(button.toolTip())
         row = QHBoxLayout(self)
@@ -238,7 +244,9 @@ class BottomBar(QFrame):
         groups = {
             name: joined(two)
             for name, two in zip(
-                ("repos", "remotes", "conflicts"), (repos, remotes, sides), strict=True
+                ("repos", "remotes", "conflicts", "commit"),
+                (repos, remotes, sides, saves),
+                strict=True,
             )
         }
         for name, group in groups.items():
@@ -246,14 +254,15 @@ class BottomBar(QFrame):
             row.addWidget(group)
             row.addSpacing(12)
         self._groups = groups
-        row.addStretch(1)
-        row.addWidget(self.progress)
+        row.addWidget(self.progress, 1)
         row.addSpacing(6)
         row.addWidget(self.sync)
         for button, on in zip(repos, (True, False), strict=True):
             button.clicked.connect(lambda _=False, yes=on: self.included.emit(yes))
         for button, on in zip(remotes, (True, False), strict=True):
             button.clicked.connect(lambda _=False, yes=on: self.ticked.emit(yes))
+        for button, on in zip(saves, (True, False), strict=True):
+            button.clicked.connect(lambda _=False, yes=on: self.saving.emit(yes))
         for button, side in zip(sides, (Winner.LOCAL, Winner.REMOTE), strict=True):
             button.clicked.connect(lambda _=False, which=side: self.winner.emit(which))
 
@@ -261,7 +270,7 @@ class BottomBar(QFrame):
         """Say whether the buttons work on every repo, or only on those the filter shows."""
         which = "ticked repo that is shown" if on else "ticked repo"
         self.sync.setText("Sync shown" if on else "Sync")
-        self.sync.setToolTip(f"Pull, merge and push every {which}")
+        self.sync.setToolTip(f"Commit, pull, merge and push every {which}")
 
     def fit(self, font: QFont) -> None:
         """Follow the text size."""

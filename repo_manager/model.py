@@ -87,7 +87,8 @@ class RepoState:
     """Everything read from one repo at one moment.
 
     checked_out is None on a detached HEAD. branch is the selected branch, or None in a
-    repo without commits. changes counts unsaved and untracked files. operation names a
+    repo without commits. changes counts unsaved and untracked files; new is how many of them
+    git isn't saving yet, and unsettled how many have a conflict in them. operation names a
     half-finished merge, rebase or similar, or is empty.
     """
 
@@ -98,6 +99,8 @@ class RepoState:
     changes: int
     operation: str
     remotes: tuple[RemoteState, ...]
+    new: int = 0
+    unsettled: int = 0
 
 
 @dataclass(frozen=True, slots=True)

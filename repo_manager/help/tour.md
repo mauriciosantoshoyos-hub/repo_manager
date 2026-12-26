@@ -42,6 +42,9 @@ Syncs only this repo, with its ticked remotes, even if the repo itself isn't tic
 What the light means for this repo, in words.
 # Last commit {#commit}
 When the newest version on this branch was saved, by whom, and their message.
+# Sync commits {#saves}
+Which files Sync saves to git before it sends them: ones you modified, and new ones. The number is how
+many there are now.
 # Remote tick {#tick}
 Includes this remote in Sync. The line to a ticked remote is solid, and the others are dotted.
 # Remote light {#remote-light}
@@ -66,5 +69,7 @@ Ticks or unticks every repo at once.
 Ticks or unticks every remote of every repo. Check them before you sync.
 # All conflicts {#all-conflicts}
 Sets every repo to keep Local, or to keep Remote.
+# Commit in every repo {#all-commit}
+Lets Sync commit modified and new files in every repo, or in none.
 # Sync {#sync-all}
-For every ticked repo you can see: brings in what is new, merges it, and pushes the result to every ticked remote.
+For every ticked repo you can see: commits the files you ticked, brings in what is new, merges it, and pushes the result to every ticked remote.

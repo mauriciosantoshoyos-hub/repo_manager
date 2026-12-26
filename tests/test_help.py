@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from repo_manager import helptext
+from repo_manager.commit import Saving
 from repo_manager.git import run_git
 from repo_manager.helptext import (
     Item,
@@ -180,6 +181,18 @@ def test_unsaved(tmp_path: Path) -> None:
     (repo / "f").write_text("2\n")
     fix("unsaved", "git add -A", repo)
     assert sync(repo, ("origin",), Winner.LOCAL).outcome is Outcome.DONE
+
+
+def test_held_back(tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path, ("origin",), {"f": "0\n"})
+    (repo / ".env").write_text("x\n")
+    report = sync(repo, ("origin",), Winner.LOCAL, None, Saving())
+    assert topic_for("; ".join(report.lines)) == "held-back"
+    fix("held-back", "git add", repo)
+    g(repo, "rm", "-q", "--cached", ".env")
+    fix("held-back", "gitignore", repo)
+    assert sync(repo, ("origin",), Winner.LOCAL, None, Saving()).outcome is Outcome.DONE
+    assert g(repo, "ls-files").split() == [".gitignore", "f"]
 
 
 def test_unfinished_merge(tmp_path: Path) -> None:

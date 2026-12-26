@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from .commit import Kind, Saving, commit_all, committed_words
 from .git import NETWORK_TIMEOUT, Git, failure
 from .merge import index_info, parse_ls_tree, parse_merge_tree, pull_order, settle
 from .model import Contact, GitFail, Outcome, Overridden, RepoState, SyncReport, Winner
@@ -173,26 +174,45 @@ def _push(git: Git, repo: Path, branch: str, remote: str) -> GitFail | None:
     return failure("push", result) if result.code != 0 else None
 
 
-def skip_reason(state: RepoState, ticked: Sequence[str]) -> str:
+def _unsaved_reason(state: RepoState, saving: Saving) -> str:
+    """Return why unsaved files stop a sync, or an empty string when Sync may commit them."""
+    numbers = {Kind.MODIFIED: state.changes - state.new, Kind.NEW: state.new}
+    left_out = tuple(k.value for k, number in numbers.items() if number and not saving.has(k))
+    files = count(state.changes, "unsaved or untracked file")
+    if left_out:
+        return f"{files}, and {' and '.join(left_out)} files aren't ticked to be committed"
+    if state.changes and state.checked_out != state.branch:
+        where = state.checked_out or "no branch"
+        return f"{files} on {where}, but {state.branch} is the branch picked here"
+    return ""
+
+
+def skip_reason(state: RepoState, ticked: Sequence[str], saving: Saving) -> str:
     """Return why Sync must leave a repo alone, or an empty string when it may go ahead.
 
     Args:
         state: The repo, read just now.
         ticked: The remotes included in Sync.
+        saving: Which kinds of files Sync may commit.
     """
     if state.operation:
         return f"an unfinished {state.operation} is in the way"
-    if state.changes:
-        return f"{count(state.changes, 'unsaved or untracked file')}"
     if state.branch is None:
         return "it has no commits yet"
-    return "" if ticked else "no remote is ticked"
+    if state.unsettled:
+        return f"{count(state.unsettled, 'file')} with an unsettled conflict"
+    return _unsaved_reason(state, saving) or ("" if ticked else "no remote is ticked")
 
 
 def sync_repo(
-    git: Git, state: RepoState, ticked: Sequence[str], winner: Winner, stamp: str
+    git: Git,
+    state: RepoState,
+    ticked: Sequence[str],
+    winner: Winner,
+    stamp: str,
+    saving: Saving,
 ) -> SyncReport:
-    """Pull and merge the ticked remotes by priority, then push to all of them.
+    """Commit, then pull and merge the ticked remotes by priority, then push to all of them.
 
     Args:
         git: Runs git commands.
@@ -200,11 +220,12 @@ def sync_repo(
         ticked: The remotes to sync with, priority A first.
         winner: Whose whole file is kept in a conflict.
         stamp: The current time as used in file names, naming the restore point.
+        saving: Which kinds of files to commit first.
 
     Returns:
         What happened. Expected problems are in the report, never raised.
     """
-    repo, reason = state.path, skip_reason(state, ticked)
+    repo, reason = state.path, skip_reason(state, ticked, saving)
     if reason or state.branch is None:
         return SyncReport(repo, Outcome.SKIPPED, (f"Skipped: {reason}",), (), "", {})
     branch = state.branch
@@ -224,25 +245,32 @@ def sync_repo(
     rewritten = _rewritten(git, repo, branch, reached)
     if rewritten:
         return stopped(f"{rewritten}. Nothing was changed")
+    # Last before the merges, so a repo that can't be synced anyway isn't given a commit.
+    committed = commit_all(git, repo) if state.changes else ()
+    if isinstance(committed, GitFail):
+        if committed.kind == "held":
+            words = f"Skipped: {committed.message}"
+            return SyncReport(repo, Outcome.SKIPPED, (words,), (), "", contacts)
+        return stopped(f"Can't commit: {committed.message}")
+    first = (committed_words(committed),) if committed else ()
+    unchanged = f"{first[0]}. Nothing else was changed" if first else "Nothing was changed"
     start = _tip(git, repo, f"refs/heads/{branch}")
-    merged = Merged(start, (), ())
+    merged = Merged(start, first, ())
     for remote in pull_order(reached, winner):
         step = _merge_remote(git, repo, branch, merged, remote, winner)
         if isinstance(step, GitFail):
-            return stopped(f"{step.message}. Nothing was changed")
+            return stopped(f"{step.message}. {unchanged}")
         merged = step
     backup = ""
     if merged.tip != start:
         backup = f"{BACKUP_PREFIX}{stamp}-{branch}"
         saved = git(repo, ["update-ref", backup, start])
         if saved.code != 0:
-            return stopped(
-                f"No restore point: {failure('backup', saved).message}. Nothing was changed"
-            )
+            return stopped(f"No restore point: {failure('backup', saved).message}. {unchanged}")
         problem = _move_branch(git, repo, branch, start, merged.tip)
         if problem is not None:
             git(repo, ["update-ref", "-d", backup])
-            return stopped(f"{problem.message}. Nothing was changed")
+            return stopped(f"{problem.message}. {unchanged}")
     pushed, refused, push_contacts = _push_all(git, repo, branch, reached)
     troubles = (*unreachable, *refused)
     return SyncReport(

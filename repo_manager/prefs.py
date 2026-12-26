@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
+from .commit import Kind, Saving
 from .listing import Column, Order
 from .model import Winner
 
@@ -19,7 +20,7 @@ class RepoPrefs:
 
     order lists the remotes by priority, A first. ticked holds the remotes included in
     Sync. branch is None until the user picks one, which means "the checked-out branch".
-    collapsed shows the repo as a single line.
+    collapsed shows the repo as a single line. saving says which files Sync commits.
     """
 
     included: bool = True
@@ -28,6 +29,7 @@ class RepoPrefs:
     order: tuple[str, ...] = ()
     ticked: frozenset[str] = frozenset()
     collapsed: bool = False
+    saving: Saving = Saving()
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +77,12 @@ def with_tick(prefs: RepoPrefs, name: str, on: bool) -> RepoPrefs:
     return replace(prefs, ticked=prefs.ticked | {name} if on else prefs.ticked - {name})
 
 
+def with_saving(prefs: RepoPrefs, kind: Kind, on: bool) -> RepoPrefs:
+    """Return the choices with one kind of file committed by Sync, or left alone."""
+    changed = replace(prefs.saving, **{kind.value: on})
+    return replace(prefs, saving=changed)
+
+
 def with_all_ticks(prefs: RepoPrefs, on: bool) -> RepoPrefs:
     """Return the choices with every remote ticked or unticked."""
     return replace(prefs, ticked=frozenset(prefs.order) if on else frozenset())
@@ -118,6 +126,8 @@ def to_json(settings: Settings) -> str:
             "order": list(p.order),
             "ticked": sorted(p.ticked),
             "collapsed": p.collapsed,
+            "commit_modified": p.saving.modified,
+            "commit_new": p.saving.new,
         }
         for path, p in sorted(settings.repos.items())
     }
@@ -148,6 +158,7 @@ def _repo_from(value: object) -> RepoPrefs:
         order=order,
         ticked=frozenset(_names(raw.get("ticked"))) & frozenset(order),
         collapsed=raw.get("collapsed") is True,
+        saving=Saving(raw.get("commit_modified") is not False, raw.get("commit_new") is not False),
     )
 
 

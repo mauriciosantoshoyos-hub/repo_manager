@@ -44,7 +44,9 @@ itself, and the basics of git. Its text is in `repo_manager/help/`.
 The large Sync button works on every ticked repo. The small one beside a repo syncs only that
 repo, ticked or not. For each, on the branch picked in its dropdown:
 
-1. A repo with unsaved or untracked files is skipped.
+1. Modified and new files are committed, if they're ticked under "Sync commits" (both are at first). If
+   not, a repo that has them is skipped. Files that look private, are over 100 MB, or are repos
+   themselves are never committed for you.
 2. The ticked remotes are pulled and merged. In a conflict, the whole file from the side you
    picked (Local or Remote) is kept, and the file is listed in the report. When two remotes
    disagree, priority A wins.

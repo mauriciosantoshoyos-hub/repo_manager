@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 
 from .applog import Log, save_diagnostics
 from .bars import BottomBar, ColumnBar, TopBar
+from .commit import Saving
 from .controls import Text
 from .files import save_settings, stamp
 from .git import Git
@@ -58,6 +59,7 @@ from .prefs import (
     with_priority,
     with_renamed_remote,
     with_repo,
+    with_saving,
     with_tick,
 )
 from .read import add_remote, edit_remote, fetch_all, read_repo
@@ -120,7 +122,7 @@ def sync_and_read(git: Git, repo: Path, prefs: RepoPrefs, known: Contacts, time:
         return Synced(report, Reading({}, before))
     present = {remote.name for remote in before.remotes}
     ticked = tuple(name for name in sync_remotes(prefs) if name in present)
-    report = sync_repo(git, before, ticked, prefs.winner, time)
+    report = sync_repo(git, before, ticked, prefs.winner, time, prefs.saving)
     contacts = {**known, **report.contacts}
     return Synced(report, Reading(report.contacts, read_repo(git, repo, prefs.branch, contacts)))
 
@@ -378,6 +380,7 @@ class Window(QWidget):
         bar.included.connect(self._include_all)
         bar.ticked.connect(self._tick_all)
         bar.winner.connect(self._all_winner)
+        bar.saving.connect(self._save_all)
         return bar
 
     # Help
@@ -442,7 +445,7 @@ class Window(QWidget):
         for section in self._sections.values():
             section.lock(locked, can_sync=not busy and not halted)
         doing = "Syncing" if self.syncing else "Checking"
-        self._progress.setText(f"{doing}… {self._running} left" if busy else self._shown_words())
+        self._progress.show_text(f"{doing}… {self._running} left" if busy else self._shown_words())
         self._meter.setRange(0, max(1, self._started))
         self._meter.setValue(self._started - self._running)
 
@@ -532,7 +535,7 @@ class Window(QWidget):
 
     def _shown_words(self) -> str:
         """Return how many repos the filter shows, or nothing without a filter."""
-        return f"{len(self._visible())} of {len(self._sections)} shown" if self._filter() else ""
+        return f"{len(self._visible())} of {len(self._sections)}" if self._filter() else ""
 
     def _arrange(self) -> None:
         """Sort the list and hide what the filter leaves out."""
@@ -588,6 +591,7 @@ class Window(QWidget):
         section.edit_clicked.connect(partial(self._ask_edit, path))
         section.sync_clicked.connect(lambda: self._sync_repos((path,)))
         section.help_clicked.connect(self.show_help)
+        section.saving.connect(lambda k, on: self._edit(path, lambda p: with_saving(p, k, on)))
         section.add_clicked.connect(partial(self._ask_remote, path))
         self._sections[path] = section
         section.show_repo(None, self._prefs(path), self._servers)
@@ -720,6 +724,9 @@ class Window(QWidget):
 
     def _tick_all(self, on: bool) -> None:
         self._edit_all(lambda prefs: with_all_ticks(prefs, on))
+
+    def _save_all(self, on: bool) -> None:
+        self._edit_all(lambda prefs: replace(prefs, saving=Saving(on, on)))
 
     def _all_winner(self, winner: Winner) -> None:
         self._edit_all(lambda prefs: replace(prefs, winner=winner))
