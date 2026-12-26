@@ -32,7 +32,8 @@ in front of the command.
 
 ## What Sync does
 
-For every ticked repo, on the branch picked in its dropdown:
+The large Sync button works on every ticked repo. The small one beside a repo syncs only that
+repo, ticked or not. For each, on the branch picked in its dropdown:
 
 1. A repo with unsaved or untracked files is skipped.
 2. The ticked remotes are pulled and merged. In a conflict, the whole file from the side you

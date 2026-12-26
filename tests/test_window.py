@@ -72,7 +72,7 @@ def test_shows_repos_and_syncs(qtbot: QtBot, window: Window, tmp_path: Path) -> 
     assert window._prefs(one).ticked == {"origin"}
     click(qtbot, window, "All", 1)
     assert window._prefs(one).ticked == {"origin", "backup"}
-    click(qtbot, window, "Sync")
+    qtbot.mouseClick(window._sync, Qt.MouseButton.LeftButton)  # type: ignore[no-untyped-call]  # pytest-qt
     assert not window._sync.isEnabled()
     idle(qtbot, window)
     assert "Up to date" in words_in(window, one)
@@ -99,7 +99,7 @@ def test_choices_are_remembered(qtbot: QtBot, window: Window, tmp_path: Path) ->
     click(qtbot, window, "All Local")
     assert window._prefs(repo).winner is Winner.LOCAL
     click(qtbot, window, "None", 0)
-    click(qtbot, window, "Sync")
+    qtbot.mouseClick(window._sync, Qt.MouseButton.LeftButton)  # type: ignore[no-untyped-call]  # pytest-qt
     assert window._report.toPlainText() == "No repo is ticked."
 
 
@@ -250,3 +250,28 @@ def test_check_overtaken_by_a_quick_read_still_shows(
     window._shown[repo] = window._ticket(repo)  # As if a later quick read was drawn first.
     idle(qtbot, window)
     qtbot.waitUntil(lambda: "Synced" in words_in(window, repo), timeout=5000)
+
+
+def test_sync_one_repo(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    one, two = (with_remotes(home / name, ("origin",), {"f": "0\n"}) for name in ("a", "b"))
+    mine = save(one, "mine", {"f": "1\n"})
+    save(two, "mine", {"f": "1\n"})
+    before = g(home / "b/origin.git", "rev-parse", "main")
+    window.open_folder(home)
+    qtbot.waitUntil(lambda: one in window._sections, timeout=5000)
+    assert not window._sections[one]._sync.isEnabled()
+    idle(qtbot, window)
+    # Its own button works on a repo that is unticked and collapsed.
+    window._include_all(False)
+    window._fold_all(True)
+    qtbot.wait(50)
+    button = window._sections[one]._sync
+    assert button.isVisible() and button.isEnabled()
+    qtbot.mouseClick(button, Qt.MouseButton.LeftButton)  # type: ignore[no-untyped-call]  # pytest-qt
+    assert not window._sections[two]._sync.isEnabled()
+    idle(qtbot, window)
+    assert g(home / "a/origin.git", "rev-parse", "main") == mine
+    assert g(home / "b/origin.git", "rev-parse", "main") == before
+    assert "Pushed to origin" in window._report.toPlainText()
+    assert not window._prefs(one).included

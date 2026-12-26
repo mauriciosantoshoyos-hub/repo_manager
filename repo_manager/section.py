@@ -110,6 +110,7 @@ class Section(QFrame):
     ticked = Signal(str, bool)
     priority = Signal(str, int)
     add_clicked = Signal()
+    sync_clicked = Signal()
     edit_clicked = Signal(str)
     collapsed = Signal(bool)
 
@@ -126,7 +127,7 @@ class Section(QFrame):
         self.setObjectName("repo")
         self._stops: tuple[tuple[QLabel, bool], ...] = ()
         self._cells: tuple[QWidget, ...] = ()
-        self._locked, self._ready = False, False
+        self._locked, self._can_sync, self._ready = False, False, False
         self._include = Tick()
         self._include.setToolTip("Include this repo in Sync")
         self._include.setAccessibleName(f"Include {name} in Sync")
@@ -148,6 +149,10 @@ class Section(QFrame):
         self._result.hide()
         self._add = AddNode(16, 20)
         self._grid = QGridLayout(self)
+        self._sync = QPushButton("Sync")
+        self._sync.setProperty("solo", True)
+        self._sync.setToolTip("Sync only this repo, with its ticked remotes")
+        self._sync.setAccessibleName(f"Sync {name}")
         self._conflict = Text("On conflict keep", dim=True)
         self._winner_switch = joined((self._local, self._remote))
         self._arrange(LongText(place, dim=True))
@@ -168,6 +173,8 @@ class Section(QFrame):
         head.addWidget(self._conflict)
         head.addWidget(self._winner_switch)
         head.addWidget(self._brief)
+        head.addSpacing(4)
+        head.addWidget(self._sync)
         under.setSpacing(14)
         under.setContentsMargins(0, 0, 0, 4)
         under.addWidget(self._status)
@@ -188,6 +195,7 @@ class Section(QFrame):
         self._remote.clicked.connect(lambda: self.winner.emit(Winner.REMOTE))
         self._branch.activated.connect(lambda i: self.branch.emit(self._branch.itemData(i)))
         self._add.clicked.connect(self.add_clicked)
+        self._sync.clicked.connect(self.sync_clicked)
         self._fold.clicked.connect(self.collapsed)
         self._title.clicked.connect(lambda: self.collapsed.emit(not self._fold.isChecked()))
 
@@ -213,7 +221,7 @@ class Section(QFrame):
             self._commit.show_text(state.message)
         else:
             self._show_light(Light.GREY, "Reading…")
-        self.lock(self._locked)
+        self.lock(self._locked, self._can_sync)
         self._set_fold(prefs.collapsed)
         self.update()
 
@@ -235,13 +243,15 @@ class Section(QFrame):
         self._result.setVisible(not collapsed and bool(self._result.text()))
         self._brief.setVisible(collapsed)
 
-    def lock(self, locked: bool) -> None:
+    def lock(self, locked: bool, can_sync: bool) -> None:
         """Stop or allow changes, keeping everything readable meanwhile.
 
         Args:
             locked: True while a sync is using the choices shown here.
+            can_sync: Whether a sync may start now; False while remotes are being checked.
         """
-        self._locked = locked
+        self._locked, self._can_sync = locked, can_sync
+        self._sync.setEnabled(self._ready and can_sync)
         self._include.setEnabled(not locked)
         for widget in (self._branch, self._add, self._local, self._remote):
             widget.setEnabled(self._ready and not locked)

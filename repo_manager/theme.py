@@ -1,7 +1,7 @@
 """The look: colors, the font, style rules and the painted status lights.
 
-Everything except the status lights is a quiet blue-grey ink, so the lights are the only
-bright colors on screen.
+Everything except the status lights and the Sync buttons is a quiet blue-grey ink, so those are
+the only bright colors on screen.
 """
 
 from __future__ import annotations
@@ -80,6 +80,7 @@ LAMPS: Mapping[Light, str] = MappingProxyType(
         Light.GREY: "#878fa9",
     }
 )
+SYNC, SYNC_HOVER = "#2268dc", "#3b7fee"
 # White on amber is too faint to read.
 _MARKS: Mapping[Light, str] = MappingProxyType(
     {Light.GREEN: "#ffffff", Light.AMBER: "#3a2600", Light.RED: "#ffffff", Light.GREY: "#ffffff"}
@@ -158,6 +159,13 @@ def style_sheet(c: Colors) -> str:
     QPushButton[row="true"]:hover, QPushButton[row="true"]:focus {{ color: {c.text}; }}
     QPushButton[row="true"]:disabled {{ color: {c.line}; }}
 
+    QPushButton[solo="true"] {{ background: {SYNC}; color: #ffffff; padding: 4px 14px;
+        border-color: {SYNC}; }}
+    QPushButton[solo="true"]:hover {{ background: {SYNC_HOVER}; border-color: {SYNC_HOVER}; }}
+    QPushButton[solo="true"]:focus {{ border-color: {c.text}; }}
+    QPushButton[solo="true"]:disabled {{ background: {c.line}; border-color: {c.line};
+        color: {c.dim}; }}
+
     QPushButton[part] {{ border-radius: 0; margin: 0; padding: 4px 11px; border-right: none; }}
     QPushButton[part="first"] {{ border-top-left-radius: 6px; border-bottom-left-radius: 6px; }}
     QPushButton[part="last"] {{ border-top-right-radius: 6px; border-bottom-right-radius: 6px;
@@ -168,10 +176,10 @@ def style_sheet(c: Colors) -> str:
         border-color: {c.line}; }}
     QPushButton[part]:focus {{ text-decoration: underline; }}
 
-    QPushButton#sync {{ background: {c.accent}; color: {c.on_accent}; border: 2px solid {c.accent};
+    QPushButton#sync {{ background: {SYNC}; color: #ffffff; border: 2px solid {SYNC};
         border-radius: 8px; padding: 7px 30px; }}
-    QPushButton#sync:hover {{ background: {c.text}; border-color: {c.text}; color: {c.sheet}; }}
-    QPushButton#sync:focus {{ border-color: {c.dim}; }}
+    QPushButton#sync:hover {{ background: {SYNC_HOVER}; border-color: {SYNC_HOVER}; }}
+    QPushButton#sync:focus {{ border-color: {c.text}; }}
     QPushButton#sync:disabled {{ background: {c.line}; border-color: {c.line}; color: {c.dim}; }}
 
     QProgressBar {{ background: {c.line}; border: none; min-height: 2px; max-height: 2px; }}

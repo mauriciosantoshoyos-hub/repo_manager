@@ -193,6 +193,7 @@ class Window(QWidget):
         self._shown: dict[Path, int] = {}
         self._oldest: dict[Path, int] = {}
         self._editing: frozenset[Path] = frozenset()
+        self._tally_shown: tuple[int, tuple[tuple[Light, str, int], ...]] = (0, ())
         self._generation = 0
         self._running = 0
         self._started = 0
@@ -415,7 +416,7 @@ class Window(QWidget):
         for button in self._bulk:
             button.setEnabled(not locked)
         for section in self._sections.values():
-            section.lock(locked)
+            section.lock(locked, can_sync=not busy and not halted)
         doing = "Syncing" if self.syncing else "Checking"
         self._progress.setText(f"{doing}… {self._running} left" if busy else "")
         self._meter.setRange(0, max(1, self._started))
@@ -447,25 +448,30 @@ class Window(QWidget):
 
     def _show_tally(self) -> None:
         """Show how many repos have each light."""
+        lights = tuple(
+            repo_light(state, self._prefs(path).ticked)[0]
+            if isinstance(state, RepoState)
+            else Light.GREY
+            for path, state in self._states.items()
+        )
+        wanted = (max(14, self.fontMetrics().height()), tally(lights))
+        # Every repo that is redrawn asks for this; rebuilding equal counts would make them blink.
+        if wanted == self._tally_shown:
+            return
+        self._tally_shown = wanted
         while (item := self._tally.takeAt(0)) is not None:
             if (old := item.widget()) is not None:
                 old.hide()
                 old.deleteLater()
-        size = max(14, self.fontMetrics().height())
-        for light, words, number in tally(
-            tuple(
-                repo_light(state, self._prefs(path).ticked)[0]
-                if isinstance(state, RepoState)
-                else Light.GREY
-                for path, state in self._states.items()
-            )
-        ):
+        size, counts = wanted
+        for light, words, number in counts:
             picture, total = QLabel(), Text(str(number))
             picture.setPixmap(lamp(light, size))
             total.setContentsMargins(0, 0, 8, 0)
             for widget in (picture, total):
                 widget.setToolTip(f"{count(number, 'repo')}: {words}")
                 self._tally.addWidget(widget)
+                widget.show()
 
     def _found(self, folder: Path, generation: int, result: object) -> None:
         if generation != self._generation or not isinstance(result, tuple):
@@ -502,6 +508,7 @@ class Window(QWidget):
         section.branch.connect(partial(self._pick_branch, path))
         section.collapsed.connect(lambda on: self._edit(path, lambda p: replace(p, collapsed=on)))
         section.edit_clicked.connect(partial(self._ask_edit, path))
+        section.sync_clicked.connect(lambda: self._sync_repos((path,)))
         section.add_clicked.connect(partial(self._ask_remote, path))
         self._sections[path] = section
         section.show_repo(None, self._prefs(path))
@@ -673,7 +680,10 @@ class Window(QWidget):
 
     def sync(self) -> None:
         """Sync every included repo."""
-        chosen = tuple(path for path in self._sections if self._prefs(path).included)
+        self._sync_repos(tuple(path for path in self._sections if self._prefs(path).included))
+
+    def _sync_repos(self, chosen: tuple[Path, ...]) -> None:
+        """Sync the given repos and report on them."""
         self._report_box.show()
         self._report.setPlainText("" if chosen else "No repo is ticked.")
         if not chosen:
