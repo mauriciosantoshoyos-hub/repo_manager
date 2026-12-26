@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from repo_manager.git import run_git
 from repo_manager.model import Outcome, Winner
+from repo_manager.read import edit_remote
 
 from .helpers import bare, g, remote_edit, save, sync, with_remotes
 
@@ -238,3 +240,73 @@ def test_clone_that_follows_one_branch_still_syncs_another(tmp_path: Path) -> No
     mine = save(narrow, "mine", {"d": "1\n"})
     assert sync(narrow, ("origin",), LOCAL).outcome is Outcome.DONE
     assert g(narrow, "rev-parse", "refs/remotes/origin/dev") == mine
+
+
+def rewrite(folder: Path, name: str, back: int) -> str:
+    """Replace a remote's newest commits with one new commit, as somebody else would."""
+    clone = folder / f"{name}-clone"
+    if not clone.exists():
+        g(folder, "clone", "-q", str(folder / f"{name}.git"), str(clone))
+        g(clone, "config", "user.name", "Bob")
+        g(clone, "config", "user.email", "bob@example.com")
+    g(clone, "fetch", "-q")
+    g(clone, "reset", "-q", "--hard", f"origin/main~{back}")
+    commit = save(clone, "clean", {"clean": "yes\n"})
+    g(clone, "push", "-q", "--force", "origin", "main")
+    return commit
+
+
+@pytest.mark.parametrize("winner", [LOCAL, REMOTE])
+def test_rewritten_history_is_never_undone(tmp_path: Path, winner: Winner) -> None:
+    repo = with_remotes(tmp_path, ("a", "b"), {"f": "0\n"})
+    old = save(repo, "secret", {"secret": "x\n"})
+    assert sync(repo, ("a", "b"), winner).outcome is Outcome.DONE
+    clean = rewrite(tmp_path, "a", 1)
+    report = sync(repo, ("a", "b"), winner)
+    assert report.outcome is Outcome.FAILED
+    assert report.lines == (
+        "The history on a was rewritten, and this computer still has the old one. "
+        "Nothing was changed",
+    )
+    assert tips(tmp_path, "a") == {clean} and tips(tmp_path, "b") == {old}
+    # With this computer fixed, the other remote must not bring the old commits back either.
+    g(repo, "reset", "-q", "--hard", "a/main")
+    report = sync(repo, ("a", "b"), winner)
+    assert "and b still has the old one" in report.lines[0]
+    assert tips(tmp_path, "a") == {clean} == {g(repo, "rev-parse", "main")}
+    g(repo, "push", "-q", "--force", "b", "main")
+    assert sync(repo, ("a", "b"), winner).lines == ("Already up to date",)
+    save(repo, "more", {"g": "1\n"})
+    assert sync(repo, ("a", "b"), winner).outcome is Outcome.DONE
+
+
+def test_dropped_newest_commit_is_not_pushed_again(tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path, ("a",), {"f": "0\n"})
+    first = g(repo, "rev-parse", "main")
+    save(repo, "secret", {"secret": "x\n"})
+    sync(repo, ("a",), LOCAL)
+    g(tmp_path / "a.git", "update-ref", "refs/heads/main", first)
+    assert sync(repo, ("a",), LOCAL).outcome is Outcome.FAILED
+    assert tips(tmp_path, "a") == {first}
+    # The way back for someone who does want the old commits.
+    g(repo, "push", "-q", "--force", "a", "main")
+    assert sync(repo, ("a",), LOCAL).lines == ("Already up to date",)
+
+
+def test_undoing_a_sync_is_not_a_rewrite(tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path, ("a",), {"f": "0\n"})
+    new = remote_edit(tmp_path, "a", {"g": "1\n"})
+    backup = sync(repo, ("a",), LOCAL).backup
+    g(repo, "reset", "-q", "--hard", backup)
+    assert sync(repo, ("a",), LOCAL).outcome is Outcome.DONE
+    assert g(repo, "rev-parse", "main") == new
+
+
+def test_moving_a_remote_to_a_server_that_is_behind(tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path, ("a", "late"), {"f": "0\n"})
+    g(repo, "remote", "remove", "late")
+    mine = save(repo, "mine", {"f": "1\n"})
+    sync(repo, ("a",), LOCAL)
+    assert edit_remote(run_git, repo, "a", "home", str(tmp_path / "late.git")) is None
+    assert sync(repo, ("home",), LOCAL).outcome is Outcome.DONE
+    assert tips(tmp_path, "late") == {mine}

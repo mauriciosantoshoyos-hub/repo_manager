@@ -64,6 +64,7 @@ def test_every_link_and_problem_leads_somewhere() -> None:
     ("message", "topic"),
     [
         ("Can't merge github: fatal: refusing to merge unrelated histories", "unrelated"),
+        ("The history on github was rewritten, and gitea still has the old one", "rewritten"),
         ("Skipped: 2 unsaved or untracked files", "unsaved"),
         ("Skipped: an unfinished merge is in the way", "unfinished"),
         ("git@github.com: Permission denied (publickey). fatal: Could not read", "login"),
@@ -300,3 +301,18 @@ def test_merges_in_a_terminal(tmp_path: Path) -> None:
     assert (repo / "g").exists() and g(repo, "branch", "--format=%(refname:short)") == "main"
     g(repo, "remote", "add", "origin", str(bare(tmp_path / "o.git")))
     assert not isinstance(read_repo(run_git, repo, None, {}), GitFail)
+
+
+def test_rewritten_history(tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path, ("origin", "other"), {"f": "0\n"})
+    first = g(repo, "rev-parse", "main")
+    save(repo, "secret", {"secret": "x\n"})
+    both = ("origin", "other")
+    sync(repo, both, Winner.LOCAL)
+    g(tmp_path / "origin.git", "update-ref", "refs/heads/main", first)
+    assert topic_for("; ".join(sync(repo, both, Winner.LOCAL).lines)) == "rewritten"
+    fix("rewritten", "git log", repo)
+    fix("rewritten", "cp -a", repo)
+    fix("rewritten", "--force other", repo)
+    assert sync(repo, both, Winner.LOCAL).lines == ("Already up to date",)
+    assert g(tmp_path / "other.git", "rev-parse", "main") == first

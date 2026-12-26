@@ -123,6 +123,7 @@ _BOLD = r'<span style="font-weight: 600">\1</span>'
 # Tried in order, so the more telling words come before the vaguer ones git adds after them.
 _PROBLEMS = (
     ("unrelated histories", "unrelated"),
+    ("history on .* was rewritten", "rewritten"),
     ("file and a folder clash", "clash"),
     ("unsaved or untracked", "unsaved"),
     ("unfinished ", "unfinished"),

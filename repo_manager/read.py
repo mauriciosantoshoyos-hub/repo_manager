@@ -220,11 +220,22 @@ def edit_remote(git: Git, repo: Path, old: str, name: str, url: str) -> GitFail 
         moved = git(repo, ["remote", "set-url", "--", old, full])
         if moved.code != 0:
             return failure("edit_remote", moved)
-    if name == old:
-        return None
-    renamed = git(repo, ["remote", "rename", "--", old, name])
-    if renamed.code == 0:
-        return None
+    if name != old:
+        renamed = git(repo, ["remote", "rename", "--", old, name])
+        if renamed.code != 0:
+            if full != saved:
+                git(repo, ["remote", "set-url", "--", old, saved])
+            return failure("edit_remote", renamed)
     if full != saved:
-        git(repo, ["remote", "set-url", "--", old, saved])
-    return failure("edit_remote", renamed)
+        _forget(git, repo, name)
+    return None
+
+
+def _forget(git: Git, repo: Path, remote: str) -> None:
+    """Drop what was last seen on a remote, because its address now leads somewhere else.
+
+    Otherwise a new server that is a little behind would look like a rewritten history.
+    """
+    listed = git(repo, ["for-each-ref", "--format=%(refname)", f"refs/remotes/{remote}/"]).out
+    for ref in listed.splitlines():
+        git(repo, ["update-ref", "--no-deref", "-d", ref])

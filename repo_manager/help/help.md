@@ -35,7 +35,8 @@ For each repo, on the branch picked in its dropdown:
 2. The newest version is brought in from each ticked remote and merged with yours.
 3. The result is pushed to every ticked remote.
 
-Sync never forces a push. If a merge can't be settled, nothing in that repo changes.
+Sync never forces a push. If a merge can't be settled, or a remote's history was rewritten, nothing in
+that repo changes.
 
 ## When files conflict {#conflicts}
 A conflict is when you and a remote changed the same part of the same file. **On conflict keep** says
@@ -141,6 +142,43 @@ git pull --no-rebase --allow-unrelated-histories origin main
 
 Every other computer and remote with the old history needs step 2 or step 3 too.
 
+## A remote's history was rewritten {#rewritten}
+**You see:** `The history on github was rewritten, and this computer still has the old one`
+
+**Why:** someone replaced the history on that remote, and commits that used to be there are gone. It's
+often done to remove a private file. Syncing would put those commits back, so the app stops.
+
+1. See which commits were removed. If you expected this, go on to step 2:
+
+```
+cd ~/projects/my-repo
+git fetch origin
+git log --oneline origin/main..main
+```
+
+2. **If the message says "this computer",** make a backup, then switch to the new history. This deletes
+changes that exist only on your computer, so the backup matters:
+
+```
+cp -a ~/projects/my-repo ~/my-repo-backup
+git switch main
+git reset --hard origin/main
+```
+
+3. **If it names another remote,** do step 2 first, then replace that remote's old history. This
+permanently overwrites it. Here it's called `other`:
+
+```
+git push --force other main
+```
+
+4. **If the rewrite was a mistake** and you want the old commits back, put your version on the remote.
+This permanently overwrites it:
+
+```
+git push --force origin main
+```
+
 ## Private files in the history {#private}
 **You see:** nothing. You notice that a password, a key or a private file was committed.
 
@@ -148,7 +186,7 @@ Every other computer and remote with the old history needs step 2 or step 3 too.
 
 1. **If it was a password or key, change it now.** Treat it as stolen, even if the repo is private.
 2. In Repo Manager, untick this repo on every computer until you're done. **If an old copy syncs, it
-can put the file back.**
+can put the file back.** The app stops when it notices, but it can't always tell.
 3. Copy the file somewhere safe if you still need it. Then make a fresh copy of the repo and remove the
 file from all of its history:
 
@@ -172,7 +210,7 @@ git push --force --all origin
 git push --force --tags origin
 ```
 
-6. Replace every other copy, using step 2 of [Unrelated histories](#unrelated).
+6. Replace every other copy, using [A remote's history was rewritten](#rewritten).
 
 GitHub may still keep the old files for a while. For something serious, ask GitHub Support to remove
 them.

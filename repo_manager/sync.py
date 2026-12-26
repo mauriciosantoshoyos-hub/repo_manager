@@ -108,6 +108,48 @@ def _merge_remote(
     )
 
 
+def _dropped(git: Git, repo: Path, branch: str, remote: str, holder: str) -> bool:
+    """Return whether a copy still has commits that a remote once had and has since dropped.
+
+    Git notes every tip it has seen a remote's branch at. A tip that the remote no longer
+    contains was taken out by rewriting its history, often to remove something private.
+
+    Args:
+        git: Runs git commands.
+        repo: The repo's folder.
+        branch: The branch being synced.
+        remote: The remote whose history may have been rewritten.
+        holder: The ref of the copy that may still have the old commits.
+    """
+    ref = f"refs/remotes/{remote}/{branch}"
+    seen = git(repo, ["reflog", "show", "--format=%H", ref, "--"]).out.split()
+    if len(set(seen)) < 2:
+        return False
+    extra = git(repo, ["rev-list", holder, f"^{ref}", "--"]).out.split()
+    return not set(seen).isdisjoint(extra)
+
+
+def _rewritten(git: Git, repo: Path, branch: str, remotes: Sequence[str]) -> str:
+    """Return why syncing would undo a rewritten history, or an empty string.
+
+    Args:
+        git: Runs git commands.
+        repo: The repo's folder.
+        branch: The branch being synced.
+        remotes: The remotes that were just fetched.
+    """
+    known = tuple(r for r in remotes if _tip(git, repo, f"refs/remotes/{r}/{branch}"))
+    for remote in known:
+        copies = (
+            ("this computer", f"refs/heads/{branch}"),
+            *((other, f"refs/remotes/{other}/{branch}") for other in known if other != remote),
+        )
+        for name, ref in copies:
+            if _dropped(git, repo, branch, remote, ref):
+                return f"The history on {remote} was rewritten, and {name} still has the old one"
+    return ""
+
+
 def _move_branch(git: Git, repo: Path, branch: str, old: str, new: str) -> GitFail | None:
     """Move the branch forward, updating the folder's files when it is checked out."""
     head = git(repo, ["symbolic-ref", "--quiet", "HEAD"]).out.strip()
@@ -179,6 +221,9 @@ def sync_repo(
 
     if not reached:
         return stopped("Nothing was changed")
+    rewritten = _rewritten(git, repo, branch, reached)
+    if rewritten:
+        return stopped(f"{rewritten}. Nothing was changed")
     start = _tip(git, repo, f"refs/heads/{branch}")
     merged = Merged(start, (), ())
     for remote in pull_order(reached, winner):
