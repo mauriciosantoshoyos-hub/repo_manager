@@ -100,6 +100,9 @@ class RemoteDialog(QDialog):
         self._problem.setText(problem if started else "")
 
 
+_MARK_GAP = 5
+
+
 class Section(QFrame):
     """A repo's section. Signals carry the user's choices; nothing is changed here.
 
@@ -132,7 +135,8 @@ class Section(QFrame):
         self._icons = icons
         self._marks: tuple[QLabel, ...] = ()
         self._marks_row = QHBoxLayout()
-        self._marks_row.setSpacing(5)
+        self._marks_row.setSpacing(_MARK_GAP)
+        self._mark_room = 0
         self._stops: tuple[tuple[QLabel, bool], ...] = ()
         self._cells: tuple[QWidget, ...] = ()
         self._locked, self._can_sync, self._ready = False, False, False
@@ -175,7 +179,6 @@ class Section(QFrame):
         head, under = QHBoxLayout(), QHBoxLayout()
         head.setSpacing(10)
         head.addWidget(self._title)
-        head.addLayout(self._marks_row)
         head.addWidget(place, 1)
         head.addWidget(self._branch)
         head.addSpacing(8)
@@ -192,10 +195,11 @@ class Section(QFrame):
         grid.addWidget(self._fold, 0, 0)
         grid.addWidget(self._include, 0, 1)
         grid.addWidget(self._lamp, 0, 2, left)
-        grid.addLayout(head, 0, 3, 1, 6)
-        grid.addLayout(under, 1, 3, 1, 6)
+        grid.addLayout(self._marks_row, 0, 3, left)
+        grid.addLayout(head, 0, 4, 1, 5)
+        grid.addLayout(under, 1, 4, 1, 5)
         grid.addWidget(self._add, self._ADD, 2, 1, 4, left)
-        grid.addWidget(self._result, self._RESULT, 3, 1, 6)
+        grid.addWidget(self._result, self._RESULT, 4, 1, 5)
 
     def _connect(self) -> None:
         # "clicked" and "activated" fire only for the user, never when we fill things in.
@@ -287,11 +291,26 @@ class Section(QFrame):
         self._add.set_shape(stop, self._indent())
         self._grid.setColumnMinimumWidth(2, self._indent() + stop)
         self._lamp.setFixedSize(big, big)
+        self.reserve(self._mark_room)
         # The same widths in every section keep the columns lined up down the page.
         metrics = QFontMetrics(font)
         self._grid.setColumnMinimumWidth(4, metrics.averageCharWidth() * 13)
         self._grid.setColumnMinimumWidth(6, metrics.horizontalAdvance("Doesn't have this branch"))
         self._grid.setColumnMinimumWidth(8, metrics.horizontalAdvance("Priority B") + 36)
+
+    def reserve(self, remotes: int) -> None:
+        """Keep room for this many remote icons, so names line up across repos.
+
+        Args:
+            remotes: The most remotes that any repo on screen has.
+        """
+        self._mark_room = remotes
+        width = remotes * (self._stop_size() + _MARK_GAP) - _MARK_GAP
+        # The server pictures below share this column and are a little wider than one icon.
+        self._grid.setColumnMinimumWidth(3, max(width, self._badge_size()) if remotes else 0)
+
+    def _badge_size(self) -> int:
+        return self._stop_size() + 2
 
     def _stop_size(self) -> int:
         return max(14, round(QFontMetrics(QApplication.font()).height() * 0.95))
@@ -412,7 +431,7 @@ class Section(QFrame):
         who = seen(remote, servers)
         words = f"{host.value}, {who.value}" if who else host.value
         badge = QLabel()
-        badge.setPixmap(host_icon(host, self._stop_size() + 2, self.palette(), self._icons))
+        badge.setPixmap(host_icon(host, self._badge_size(), self.palette(), self._icons))
         badge.setToolTip(words)
         badge.setAccessibleName(words)
         return badge

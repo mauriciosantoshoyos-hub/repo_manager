@@ -504,6 +504,7 @@ class Window(QWidget):
             self._read(path)
             self._refresh_repo(path)
         self._show_tally()
+        self._line_up()
         self._message.setVisible(not repos)
         words = "No git repos here, or in the three levels of folders below it."
         self._message.setText("" if repos else words)
@@ -620,6 +621,14 @@ class Window(QWidget):
     def _draw(self, path: Path) -> None:
         self._sections[path].show_repo(self._states.get(path), self._prefs(path), self._servers)
         self._show_tally()
+        self._line_up()
+
+    def _line_up(self) -> None:
+        """Give every repo room for as many remote icons as the one with the most."""
+        read = (state for state in self._states.values() if isinstance(state, RepoState))
+        most = max((len(state.remotes) for state in read), default=0)
+        for section in self._sections.values():
+            section.reserve(most)
 
     # The user's choices
 

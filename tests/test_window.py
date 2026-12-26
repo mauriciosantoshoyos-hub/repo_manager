@@ -313,3 +313,39 @@ def test_own_server_picture_is_used(qtbot: QtBot, tmp_path: Path) -> None:
     assert own.width() == drawn.width()
     assert own.toImage().pixelColor(8, 8) == QColor("#ff0000")
     assert drawn.toImage().pixelColor(8, 1) != QColor("#ff0000")
+
+
+def test_names_line_up_whatever_the_number_of_remotes(
+    qtbot: QtBot, window: Window, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    many = with_remotes(home / "many", ("origin", "lab", "two"), {"f": "0\n"})
+    one = with_remotes(home / "one", ("origin",), {"f": "0\n"})
+    none = with_remotes(home / "zero", (), {"f": "0\n"})
+    opened(qtbot, window, home)
+
+    def left_edges() -> set[int]:
+        return {window._sections[path]._title.x() for path in (many, one, none)}
+
+    qtbot.waitUntil(lambda: len(left_edges()) == 1, timeout=5000)
+    marks, title = window._sections[many]._marks, window._sections[many]._title
+    assert len(marks) == 3 and max(mark.geometry().right() for mark in marks) < title.x()
+    wide = title.x()
+    window._fold_all(True)
+    qtbot.wait(100)
+    assert left_edges() == {wide}
+    g(many, "remote", "remove", "two")
+    window.reread_all()
+    qtbot.waitUntil(lambda: len(left_edges()) == 1 and max(left_edges()) < wide, timeout=5000)
+
+
+def test_names_line_up_with_one_remote_each(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    one = with_remotes(home / "one", ("origin",), {"f": "0\n"})
+    none = with_remotes(home / "zero", (), {"f": "0\n"})
+    opened(qtbot, window, home)
+    edges = [window._sections[path]._title.x() for path in (one, none)]
+    window._fold_all(True)
+    qtbot.wait(100)
+    assert edges == [window._sections[path]._title.x() for path in (one, none)]
+    assert len(set(edges)) == 1
