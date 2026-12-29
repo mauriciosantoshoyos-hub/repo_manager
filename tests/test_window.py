@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPointF, Qt, QUrl
+from PySide6.QtCore import QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QColor, QFontInfo, QPixmap
 from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QPushButton
 from pytestqt.qtbot import QtBot
@@ -16,6 +17,8 @@ from repo_manager.__main__ import git_problem
 from repo_manager.applog import Limits, Log, LogFile
 from repo_manager.commit import Saving
 from repo_manager.controls import LinkText
+from repo_manager.details import read_details
+from repo_manager.details_window import DetailsWindow
 from repo_manager.files import load_settings
 from repo_manager.git import run_git
 from repo_manager.help import HelpPage, _stage
@@ -233,7 +236,7 @@ def test_collapse(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
     qtbot.wait(50)
     assert window._sections[one].height() < tall / 2
     address = str(home / "a/origin.git")
-    assert words_in(window, one) - {"", "a/work"} == {"work", "origin", "Up to date"}
+    assert words_in(window, one) - {"", "a/work", "Add note"} == {"work", "origin", "Up to date"}
     assert str(home / "b/origin.git") in words_in(window, two)
     window.reread_all()
     (one / "f").write_text("edit")
@@ -673,3 +676,131 @@ def test_commit_ticks(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
     window._fold_all(True)
     qtbot.wait(50)
     assert not modified.isVisible()
+
+
+def test_note_moves_between_the_title_line_and_its_own(
+    qtbot: QtBot, window: Window, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    one, two = (with_remotes(home / name, ("origin",), {"f": "0\n"}) for name in ("a", "b"))
+    window.resize(1200, 700)
+    opened(qtbot, window, home)
+    window._fold_all(True)
+    qtbot.wait(100)
+    first, second = window._sections[one], window._sections[two]
+    assert first._space.note.text() == "Add note" and not first._note_line.isVisible()
+    low = first.height()
+    qtbot.mouseClick(first._space.note, Qt.MouseButton.LeftButton)  # type: ignore[no-untyped-call]  # pytest-qt
+    editor = first._note_line.editor
+    qtbot.keyClicks(editor, "Ship it")  # type: ignore[no-untyped-call]  # pytest-qt
+    window.reread_all()  # Reading the repo again must not disturb the typing.
+    qtbot.wait(200)
+    assert editor.isVisible() and editor.toPlainText() == "Ship it"
+    qtbot.keyClick(editor, Qt.Key.Key_Return)  # type: ignore[no-untyped-call]  # pytest-qt
+    qtbot.wait(100)
+    assert window._prefs(one).note == "Ship it"
+    assert first._space.note.isVisible() and first._space.note.text() == "Ship it"
+    assert not first._note_line.isVisible() and first.height() == low
+    second.note.emit("Later")
+    qtbot.wait(100)
+    assert first._space.note.x() + first._space.x() == second._space.note.x() + second._space.x()
+    window._edit(one, lambda p: replace(p, note="A much longer note " * 12))
+    qtbot.wait(100)
+    assert not first._space.note.isVisible() and first._note_line.note.isVisible()
+    assert first.height() > low
+    window._edit(one, lambda p: replace(p, note="one\ntwo"))
+    qtbot.wait(100)
+    assert first._note_line.note.isVisible()
+    window._top.filter.setText("two")
+    qtbot.wait(50)
+    assert on_screen(window) == [one]
+
+
+def test_note_keys(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path / "home", ("origin",), {"f": "0\n"})
+    opened(qtbot, window, repo)
+    section = window._sections[repo]
+    editor = section._note_line.editor
+    section.note.emit("old")
+    qtbot.wait(50)
+    section.edit_note()
+    qtbot.keyClicks(editor, " and new")  # type: ignore[no-untyped-call]  # pytest-qt
+    qtbot.keyClick(editor, Qt.Key.Key_Escape)  # type: ignore[no-untyped-call]  # pytest-qt
+    qtbot.wait(50)
+    assert window._prefs(repo).note == "old" and not editor.isVisible()
+    section.edit_note()
+    qtbot.keyClick(editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)  # type: ignore[no-untyped-call]  # pytest-qt
+    qtbot.keyClicks(editor, "line two")  # type: ignore[no-untyped-call]  # pytest-qt
+    window._top.filter.setFocus()
+    qtbot.wait(50)
+    assert window._prefs(repo).note == "old\nline two"
+    section.edit_note()
+    editor.setPlainText("  ")
+    window.close()
+    saved = load_settings(tmp_path / "cfg/settings.json", datetime.now())
+    assert saved.repos[str(repo)].note == ""
+
+
+def test_status_and_log_windows(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    repo = with_remotes(tmp_path / "home", ("origin",), {"f": "0\n", "g": "0\n"})
+    (repo / "f").write_text("1\n")
+    (repo / "g").write_text("2\n")
+    opened(qtbot, window, repo)
+    section = window._sections[repo]
+    buttons = (section._sync, section._status_button, section._log_button)
+    places = [button.mapTo(section, QPoint(0, 0)).x() for button in buttons]
+    assert places == sorted(places)
+    details = window.show_details(repo, "Status", read_details)
+    qtbot.waitUntil(lambda: "+1" in details.text.toPlainText(), timeout=5000)
+    assert details.windowTitle() == "Status of work"
+    items = [item for n in range(9) if (item := details.list.topLevelItem(n)) is not None]
+    assert [item.text(0).strip() for item in items] == ["Modified (2)", "f", "g"]
+    details.list.setCurrentItem(items[2])
+    qtbot.waitUntil(lambda: "+2" in details.text.toPlainText(), timeout=5000)
+    # Refresh keeps the line that was picked, and shows its new contents.
+    (repo / "g").write_text("3\n")
+    details.again.click()
+    qtbot.waitUntil(lambda: "+3" in details.text.toPlainText(), timeout=5000)
+    g(repo, "restore", ".")
+    details.again.click()
+    qtbot.waitUntil(lambda: "Everything is committed" in details.text.toPlainText(), timeout=5000)
+    # Closing it while git is busy must not cause trouble.
+    details.again.click()
+    details.close()
+    qtbot.mouseClick(section._log_button, Qt.MouseButton.LeftButton)  # type: ignore[no-untyped-call]  # pytest-qt
+    opened_log = window.findChildren(DetailsWindow)[-1]
+    qtbot.waitUntil(lambda: "+0" in opened_log.text.toPlainText(), timeout=5000)
+    assert opened_log.windowTitle() == "Log of work"
+    opened_log.close()
+
+
+def test_a_narrow_title_line_stays_lined_up(qtbot: QtBot, window: Window, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    for name in ("a/long name", "b/x"):
+        repo = with_remotes(tmp_path / name, ("origin",), {"f": "0\n"})
+        (home / name).parent.mkdir(parents=True)
+        repo.rename(home / name)
+    opened(qtbot, window, home)
+    sections = list(window._sections.values())
+    assert len(sections) == 2
+    window.resize(1300, 700)
+    qtbot.waitUntil(lambda: all(s._conflict.isVisible() for s in sections))
+    window.resize(max(s.minimumSizeHint().width() for s in sections) + 30, 700)
+    qtbot.waitUntil(lambda: all(s._conflict.isHidden() for s in sections))
+    qtbot.wait(50)
+    for part in ("branch", "note", "sync-one"):
+        assert len({s.parts()[part].mapTo(s, QPoint(0, 0)).x() for s in sections}) == 1
+    assert all(s._space.note.isVisible() for s in sections)
+
+
+def test_column_titles_follow_the_columns_when_a_note_is_long(
+    qtbot: QtBot, window: Window, tmp_path: Path
+) -> None:
+    repo = with_remotes(tmp_path / "home", ("origin",), {"f": "0\n"})
+    opened(qtbot, window, repo)
+    window._fold_all(True)
+    qtbot.wait(50)
+    before = window._sections[repo].columns()
+    window._edit(repo, lambda p: replace(p, note="words " * 60))
+    qtbot.wait(100)
+    assert window._sections[repo].columns() == before

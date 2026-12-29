@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from itertools import zip_longest
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QFont,
     QFontMetrics,
@@ -37,6 +37,7 @@ from .controls import AddNode, Choice, Fold, LinkText, LongText, Text, Tick, Tit
 from .helptext import topic_for
 from .icons import folder_icon, host_icon, seen_icon, winner_icon
 from .model import GitFail, Light, RemoteState, RepoState, Winner
+from .notes import NoteLine, TitleSpace
 from .prefs import RepoPrefs, priority_letter
 from .read import remote_problem
 from .server import Host, Server, in_name_order, seen, server_of
@@ -104,7 +105,7 @@ class RemoteDialog(QDialog):
         self._problem.setText(problem if started else "")
 
 
-_ROW_GAP, _SYNC_GAP = 9, 4
+_ROW_GAP, _SYNC_GAP, _NOTE_GAP = 9, 4, 8
 # Between a picture and its name, and between one remote and the next, in the title line.
 _NAME_GAP, _MARK_GAP = 4, 14
 
@@ -146,8 +147,11 @@ class Section(QFrame):
     collapsed = Signal(bool)
     help_clicked = Signal(str)
     saving = Signal(object, bool)
+    note = Signal(str)
+    status_clicked = Signal()
+    log_clicked = Signal()
 
-    _FIRST_REMOTE, _ADD, _RESULT = 2, 98, 99
+    _FIRST_REMOTE, _ADD, _RESULT = 3, 98, 99
 
     def __init__(self, name: str, place: str, icons: Path) -> None:
         """Build an empty section.
@@ -199,6 +203,8 @@ class Section(QFrame):
         self._sync.setToolTip("Sync only this repo, with its ticked remotes")
         self._sync.setAccessibleName(f"Sync {name}")
         self._conflict = Text("On conflict keep", dim=True)
+        # Without this, showing these words would stop the window from getting narrower.
+        self._conflict.setMinimumWidth(1)
         self._winner_switch = joined((self._local, self._remote))
         self._saves = {kind: Tick() for kind in Kind}
         self._save_words = Text("Sync commits", dim=True)
@@ -206,10 +212,18 @@ class Section(QFrame):
             tick.setToolTip(f"Commit {kind.value} files before syncing")
             tick.setAccessibleName(f"Commit {kind.value} files of {name} before syncing")
         self._save_box = QWidget()
-        self._arrange(LongText(place, dim=True))
+        self._space, self._note_line = TitleSpace(place), NoteLine()
+        self._note, self._editing = "", False
+        self._status_button, self._log_button = QPushButton("Status"), QPushButton("Log")
+        self._status_button.setToolTip("See the changed files and the commits not shared yet")
+        self._status_button.setAccessibleName(f"Status of {name}")
+        self._log_button.setToolTip("See the commits on this branch, and what each one changed")
+        self._log_button.setAccessibleName(f"Log of {name}")
+        self._details = joined((self._status_button, self._log_button))
+        self._arrange()
         self._connect()
 
-    def _arrange(self, place: QWidget) -> None:
+    def _arrange(self) -> None:
         grid = self._grid
         grid.setContentsMargins(10, 12, 16, 12)
         grid.setHorizontalSpacing(12)
@@ -219,7 +233,7 @@ class Section(QFrame):
         under = QHBoxLayout()
         head.setSpacing(10)
         head.addWidget(self._title)
-        head.addWidget(place, 1)
+        head.addWidget(self._space, 1)
         head.addWidget(self._branch)
         head.addSpacing(8)
         head.addWidget(self._conflict)
@@ -228,6 +242,7 @@ class Section(QFrame):
         head.addWidget(self._brief)
         head.addSpacing(_SYNC_GAP)
         head.addWidget(self._sync)
+        head.addWidget(self._details)
         under.setSpacing(14)
         under.setContentsMargins(0, 0, 0, 4)
         under.addWidget(self._status)
@@ -244,7 +259,8 @@ class Section(QFrame):
         grid.addWidget(self._lamp, 0, 2, left)
         grid.addLayout(self._marks_row, 0, 3)
         grid.addLayout(head, 0, 4, 1, 5)
-        grid.addLayout(under, 1, 4, 1, 5)
+        grid.addWidget(self._note_line, 1, 4, 1, 5)
+        grid.addLayout(under, 2, 4, 1, 5)
         grid.addWidget(self._add, self._ADD, 2, 1, 4, left)
         foot = QHBoxLayout()
         foot.setSpacing(12)
@@ -262,6 +278,13 @@ class Section(QFrame):
         for kind, tick in self._saves.items():
             tick.clicked.connect(lambda on, which=kind: self.saving.emit(which, on))
         self._sync.clicked.connect(self.sync_clicked)
+        self._status_button.clicked.connect(self.status_clicked)
+        self._log_button.clicked.connect(self.log_clicked)
+        self._space.note.clicked.connect(self.edit_note)
+        self._note_line.note.clicked.connect(self.edit_note)
+        self._note_line.editor.done.connect(self._finish_note)
+        self._note_line.editor.cancelled.connect(self._close_editor)
+        self._space.fits_changed.connect(self._show_note)
         self._fix.clicked.connect(lambda: self.help_clicked.emit(self._fix_topic))
         self._fold.clicked.connect(self.collapsed)
         self._title.clicked.connect(lambda: self.collapsed.emit(not self._fold.isChecked()))
@@ -283,6 +306,8 @@ class Section(QFrame):
         self._local.setChecked(prefs.winner is Winner.LOCAL)
         self._remote.setChecked(prefs.winner is Winner.REMOTE)
         self._show_winner(prefs.winner)
+        self._note = prefs.note
+        self._show_note()
         self._show_saves(state if isinstance(state, RepoState) else None, prefs)
         self._ready = isinstance(state, RepoState)
         if isinstance(state, RepoState):
@@ -298,12 +323,72 @@ class Section(QFrame):
         self._set_fold(prefs.collapsed)
         self.update()
 
+    # The note
+
+    def edit_note(self) -> None:
+        """Open the editor under the title line."""
+        self._editing = True
+        self._show_note()
+        self._note_line.editor.start(self._note)
+
+    def finish_note(self) -> None:
+        """Save a note that is still being edited, such as when the app closes."""
+        self._finish_note(self._note_line.editor.toPlainText())
+
+    def _finish_note(self, text: str) -> None:
+        # Closing the editor takes the focus from it, which would report the same text again.
+        if self._editing:
+            self._close_editor()
+            self.note.emit(text.strip())
+
+    def _close_editor(self) -> None:
+        self._editing = False
+        self._show_note()
+
+    def _show_note(self) -> None:
+        """Put the note in the title line if it fits there, and below it otherwise."""
+        self._space.show_note(self._note, self._editing)
+        self._note_line.show_note(self._note, self._editing, self._space.fits)
+
+    def name_end(self) -> int:
+        """Return how much room the name and place need before a note can start."""
+        place = self._space.place_width()
+        return self.title_width() + (place + self._head.spacing() if place else 0)
+
+    def title_width(self) -> int:
+        """Return how much room the name alone needs."""
+        return self._title.sizeHint().width()
+
+    def reserve_name(self, title: int, name_end: int) -> None:
+        """Make room for the widest name, so that what follows it lines up across repos.
+
+        Args:
+            title: The width of the widest name.
+            name_end: The width of the widest name together with its place.
+        """
+        ours = self.title_width()
+        self._space.reserve(title - ours, name_end - ours + _NOTE_GAP)
+
+    def event(self, event: QEvent) -> bool:
+        """See after every new layout whether there is room for the less important words."""
+        handled = super().event(event)
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest):
+            self._make_room()
+        return handled
+
+    def _make_room(self) -> None:
+        """Hide the words beside the Local/Remote switch when the title line is too narrow."""
+        if self._fold.isChecked():
+            return
+        words = self._conflict.sizeHint().width() + self._head.spacing()
+        full = self._head.sizeHint().width() + (words if self._conflict.isHidden() else 0)
+        self._conflict.setVisible(full <= self._head.geometry().width())
+
     def _set_fold(self, collapsed: bool) -> None:
         """Show only the repo's own line, or everything."""
         self._fold.setChecked(collapsed)
         self._fold.setToolTip("Expand" if collapsed else "Collapse")
         details = (
-            self._conflict,
             self._winner_switch,
             self._status,
             self._commit,
@@ -314,6 +399,8 @@ class Section(QFrame):
         for widget in details:
             widget.setVisible(not collapsed)
         self._branch.setVisible(not collapsed and self._branch.count() > 0)
+        if collapsed:
+            self._conflict.hide()
         self._show_result_line(collapsed)
         self._brief.setVisible(collapsed)
         self._winner_mark.setVisible(collapsed)
@@ -327,6 +414,7 @@ class Section(QFrame):
         """
         self._locked, self._can_sync = locked, can_sync
         self._sync.setEnabled(self._ready and can_sync)
+        self._details.setEnabled(self._ready)
         self._include.setEnabled(not locked)
         choices = (self._branch, self._add, self._local, self._remote, *self._saves.values())
         for widget in choices:
@@ -399,8 +487,10 @@ class Section(QFrame):
         """Return where the title line's columns are, also while the section is open."""
         spacing = self._head.spacing()
         status = self._sync.x() - spacing - _SYNC_GAP - self._brief_room
-        place = self._grid.cellRect(0, 3)
-        return Columns(place.x(), self._title.x(), status - spacing, status)
+        # A cell's own edge moves with the empty space around it, but what is in it doesn't.
+        marks = self._grid.itemAtPosition(0, 3)
+        left = marks.geometry().x() if marks is not None else 0
+        return Columns(left, self._title.x(), status - spacing, status)
 
     def reserve_brief(self, width: int) -> None:
         """Keep this much room for that status, so it lines up across repos."""
@@ -583,7 +673,14 @@ class Section(QFrame):
     def parts(self) -> Mapping[str, QWidget]:
         """Return the parts that the Help tab explains, by their name in tour.md."""
         whole = {"include": self._include, "light": self._lamp, "fold": self._fold}
-        line = {"name": self._title, "sync-one": self._sync} | dict(
+        note = self._space.note if self._space.fits else self._note_line.note
+        always = {
+            "name": self._title,
+            "sync-one": self._sync,
+            "show-status": self._status_button,
+            "show-log": self._log_button,
+        }
+        line: dict[str, QWidget] = {**always, "note": note} | dict(
             zip(("marks",), self._marks[:1], strict=False)
         )
         if self._fold.isChecked():

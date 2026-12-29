@@ -136,6 +136,7 @@ def test_parse_changes() -> None:
         ("both", "modified", "update", True),
     ]
     assert [c.unsettled for c in changes].count(True) == 1
+    assert changes[0].old == "old"
 
 
 def test_add_remote(tmp_path: Path) -> None:
@@ -174,7 +175,14 @@ def test_prefs() -> None:
 
 def test_settings_round_trip(tmp_path: Path) -> None:
     prefs = RepoPrefs(
-        False, Winner.REMOTE, "dev", ("b", "a"), frozenset({"a"}), True, Saving(False, True)
+        False,
+        Winner.REMOTE,
+        "dev",
+        ("b", "a"),
+        frozenset({"a"}),
+        True,
+        Saving(False, True),
+        "a\nnote",
     )
     order = Order(Column.STATUS, True)
     settings = Settings("/x", 12, True, order, {"/x/r": prefs})

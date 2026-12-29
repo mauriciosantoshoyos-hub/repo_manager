@@ -180,6 +180,18 @@ def style_sheet(c: Colors) -> str:
     QPushButton[row="true"]:hover, QPushButton[row="true"]:focus {{ color: {c.text}; }}
     QPushButton[row="true"]:disabled {{ color: {c.line}; }}
 
+    QLabel#note {{ background: {c.field}; border-radius: 5px; padding: 2px 0; }}
+    QLabel#nonote {{ color: {c.dim}; padding: 2px 0; }}
+    QLabel#note:hover, QLabel#note:focus {{ background: {c.hover}; }}
+    QLabel#nonote:hover, QLabel#nonote:focus {{ color: {c.text}; }}
+    QPlainTextEdit {{ background: {c.sheet}; color: {c.text}; border: 1px solid {c.line};
+        border-radius: 6px; padding: 2px 4px; selection-background-color: {c.accent};
+        selection-color: {c.on_accent}; }}
+    QPlainTextEdit:focus {{ border-color: {c.accent}; }}
+    QTreeWidget#files {{ background: {c.sheet}; border: 1px solid {c.line}; border-radius: 6px;
+        padding: 6px; }}
+    QSplitter::handle {{ background: transparent; }}
+
     QPushButton[solo="true"] {{ background: {SYNC}; color: #ffffff; padding: 4px 14px;
         border-color: {SYNC}; }}
     QPushButton[solo="true"]:hover {{ background: {SYNC_HOVER}; border-color: {SYNC_HOVER}; }}

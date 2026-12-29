@@ -21,6 +21,7 @@ class RepoPrefs:
     order lists the remotes by priority, A first. ticked holds the remotes included in
     Sync. branch is None until the user picks one, which means "the checked-out branch".
     collapsed shows the repo as a single line. saving says which files Sync commits.
+    note is the user's own text about the repo; it stays on this computer.
     """
 
     included: bool = True
@@ -30,6 +31,7 @@ class RepoPrefs:
     ticked: frozenset[str] = frozenset()
     collapsed: bool = False
     saving: Saving = Saving()
+    note: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +130,7 @@ def to_json(settings: Settings) -> str:
             "collapsed": p.collapsed,
             "commit_modified": p.saving.modified,
             "commit_new": p.saving.new,
+            "note": p.note,
         }
         for path, p in sorted(settings.repos.items())
     }
@@ -150,7 +153,7 @@ def _names(value: object) -> tuple[str, ...]:
 def _repo_from(value: object) -> RepoPrefs:
     """Return one repo's choices, using the default for anything missing or odd."""
     raw = value if isinstance(value, dict) else {}
-    branch, order = raw.get("branch"), _names(raw.get("order"))
+    branch, note, order = raw.get("branch"), raw.get("note"), _names(raw.get("order"))
     return RepoPrefs(
         included=raw.get("included") is not False,
         winner=Winner.REMOTE if raw.get("winner") == "remote" else Winner.LOCAL,
@@ -158,6 +161,7 @@ def _repo_from(value: object) -> RepoPrefs:
         order=order,
         ticked=frozenset(_names(raw.get("ticked"))) & frozenset(order),
         collapsed=raw.get("collapsed") is True,
+        note=note if isinstance(note, str) else "",
         saving=Saving(raw.get("commit_modified") is not False, raw.get("commit_new") is not False),
     )
 

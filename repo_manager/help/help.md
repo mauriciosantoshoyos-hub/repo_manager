@@ -33,7 +33,7 @@ opens and when you press **Refresh** (F5).
 
 ## Find and sort repos {#find}
 Type in **Filter repos** (Ctrl+F) to show only the repos that match. It looks at names, folders,
-remotes and their addresses, branches and statuses. With several words, a repo needs all of them:
+remotes and their addresses, branches, statuses and notes. With several words, a repo needs all of them:
 
 - `unsaved` shows repos with files you haven't saved.
 - `github public` shows repos with a public remote and one on GitHub.
@@ -50,6 +50,31 @@ Click a column's title to sort by it, and click again to reverse it:
 - **Status:** red first, then amber, grey and green.
 
 Rows only move when you sort or filter, and when a check or a sync is done.
+
+## See what changed {#status-log}
+Two buttons beside each repo's **Sync** open a window. Pick a line on the left to see what is in it on
+the right: added lines are green, and removed lines are red.
+
+- **Status:** every modified, renamed, deleted and new file, the commits each remote is missing, the ones
+you don't have yet, and anything you set aside with `git stash`.
+- **Log:** the newest commits on the branch, by day. A name in brackets, such as `[origin/main]`, marks
+how far that remote is.
+
+These windows only show things. They never change your repo. **Refresh** (F5) reads it again.
+
+## Notes {#notes}
+Each repo can have a note, for where you left off or what to do next. Click **Add note** beside its name,
+or click a note to change it:
+
+- **Enter** or a click somewhere else saves it. Saving an empty note removes it.
+- **Shift+Enter** adds a line, for a list.
+- **Esc** leaves it as it was.
+
+A short note sits beside the repo's name. A longer one moves to its own line. **Filter repos** finds words
+in notes too.
+
+Notes stay on this computer. They aren't part of the repo and are never pushed. If you move or rename the
+repo's folder, its note doesn't follow.
 
 ## What Sync does {#sync}
 For each repo, on the branch picked in its dropdown:

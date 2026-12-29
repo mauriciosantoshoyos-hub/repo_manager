@@ -99,7 +99,14 @@ def fix(key: str, holding: str, repo: Path, **names: str) -> None:
         script = script.replace(old.replace("_", "-"), new)
     home = repo.parent / "home"
     home.mkdir(exist_ok=True)
-    env = {**os.environ, "HOME": str(home), "GIT_EDITOR": "true", "GIT_CONFIG_NOSYSTEM": "1"}
+    # Some fixes change the user's own git settings, so they get a file of their own to change.
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "GIT_CONFIG_GLOBAL": str(home / ".gitconfig"),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_EDITOR": "true",
+    }
     done = subprocess.run(
         ["bash", "-e", "-c", script], cwd=repo, env=env, capture_output=True, text=True, check=False
     )
@@ -285,6 +292,7 @@ def test_identity_and_lock_and_first_commit(tmp_path: Path) -> None:
     repo = new_repo(tmp_path / "r")
     (repo / "f").write_text("x")
     fix("identity", "user.name", repo)
+    assert "Your Name" in (tmp_path / "home/.gitconfig").read_text()
     (repo / ".git/index.lock").write_text("")
     held = run_git(repo, ["add", "-A"])
     assert topic_for(held.err) == "lock"

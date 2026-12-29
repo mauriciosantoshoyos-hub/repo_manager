@@ -170,8 +170,11 @@ class Choice(QComboBox):
         return QSize(min(max(widths, default=0), most) + 36, metrics.height() + 11)
 
     def minimumSizeHint(self) -> QSize:
-        """Return the same size, so choices are never squeezed."""
-        return self.sizeHint()
+        """Return room for the start of a choice, for when the window is narrow."""
+        hint = self.sizeHint()
+        return QSize(
+            min(hint.width(), self.fontMetrics().averageCharWidth() * 9 + 36), hint.height()
+        )
 
     def paintEvent(self, event: QPaintEvent) -> None:
         """Draw the field, the current choice and a small arrow."""

@@ -10,6 +10,7 @@ from datetime import datetime
 from functools import partial
 from html import escape
 from pathlib import Path
+from typing import TypeVar
 
 from PySide6 import __version__ as pyside_version
 from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, QUrl, Signal
@@ -36,11 +37,14 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 from .applog import Log, save_diagnostics
 from .bars import BottomBar, ColumnBar, TopBar
 from .commit import Saving
 from .controls import Text
+from .details import Details, Entry, entry_text, read_details, read_log
+from .details_window import DetailsWindow
 from .files import save_settings, stamp
 from .git import Git
 from .help import HelpPage
@@ -69,6 +73,9 @@ from .server import Server, in_name_order, seen, server_of
 from .status import CANT_READ, count, repo_light
 from .sync import sync_repo
 from .theme import DARK_LOOK, LIGHT_LOOK, palette, sized, style_sheet
+
+Found = TypeVar("Found")
+Reader = Callable[[Git, RepoState], Details | GitFail]
 
 HELPERS = 6
 LOOKERS = 3
@@ -414,7 +421,7 @@ class Window(QWidget):
         self._submit(work, partial(self._finished, then))
         self._show_busy()
 
-    def _submit(self, work: Callable[[], object], then: Callable[[Future[object]], None]) -> None:
+    def _submit(self, work: Callable[[], Found], then: Callable[[Future[Found]], None]) -> None:
         self._helpers.submit(work).add_done_callback(
             lambda done: self._bridge.finished.emit(then, done)
         )
@@ -522,7 +529,8 @@ class Window(QWidget):
         remotes = in_name_order(state.remotes)
         hosts = tuple(server_of(remote, self._servers).host.value for remote in remotes)
         known = tuple(who.value for r in remotes if (who := seen(r, self._servers)) is not None)
-        about = (*(remote.url for remote in remotes), *hosts, *known, state.branch or "")
+        urls = (remote.url for remote in remotes)
+        about = (*urls, *hosts, *known, state.branch or "", prefs.note)
         names = tuple(remote.name for remote in remotes)
         return Row(path, path.name, str(below), names, prefs.winner, light, status, about)
 
@@ -591,6 +599,9 @@ class Window(QWidget):
         section.edit_clicked.connect(partial(self._ask_edit, path))
         section.sync_clicked.connect(lambda: self._sync_repos((path,)))
         section.help_clicked.connect(self.show_help)
+        section.note.connect(lambda text: self._edit(path, lambda p: replace(p, note=text)))
+        section.status_clicked.connect(lambda: self.show_details(path, "Status", read_details))
+        section.log_clicked.connect(lambda: self.show_details(path, "Log", read_log))
         section.saving.connect(lambda k, on: self._edit(path, lambda p: with_saving(p, k, on)))
         section.add_clicked.connect(partial(self._ask_remote, path))
         self._sections[path] = section
@@ -692,9 +703,12 @@ class Window(QWidget):
         """Give every repo the room that the longest remote names and status need."""
         slots = slot_widths(section.name_widths() for section in self._sections.values())
         widest = max((section.brief_width() for section in self._sections.values()), default=0)
+        titles = max((section.title_width() for section in self._sections.values()), default=0)
+        names = max((section.name_end() for section in self._sections.values()), default=0)
         for section in self._sections.values():
             section.reserve(slots)
             section.reserve_brief(widest)
+            section.reserve_name(titles, names)
 
     # The user's choices
 
@@ -801,6 +815,44 @@ class Window(QWidget):
             self._contacts[path] = {n: c for n, c in known.items() if n not in (old, name)}
         self._read(path)
         self._refresh_repo(path)
+
+    # The status and log windows
+
+    def show_details(self, path: Path, title: str, reader: Reader) -> DetailsWindow:
+        """Open a window about a repo and fill it.
+
+        Args:
+            path: The repo's folder.
+            title: What the window is about, such as "Status".
+            reader: Reads what it lists.
+        """
+        details = DetailsWindow(title, path.name, self)
+        details.wanted.connect(lambda: self._fill_details(path, details, reader))
+        details.picked.connect(partial(self._fill_text, path, details))
+        self._fill_details(path, details, reader)
+        details.show()
+        return details
+
+    def _fill_details(self, path: Path, details: DetailsWindow, reader: Reader) -> None:
+        branch, contacts = self._prefs(path).branch, dict(self._contacts.get(path, {}))
+
+        def read() -> Details | GitFail:
+            state = read_repo(self._git, path, branch, contacts)
+            return state if isinstance(state, GitFail) else reader(self._git, state)
+
+        def show(done: Future[Details | GitFail]) -> None:
+            # The user may have closed it while git was busy.
+            if isValid(details):
+                details.show_details(done.result())
+
+        self._submit(read, show)
+
+    def _fill_text(self, path: Path, details: DetailsWindow, entry: Entry) -> None:
+        def show(done: Future[str]) -> None:
+            if isValid(details):
+                details.show_text(entry, done.result())
+
+        self._submit(partial(entry_text, self._git, path, entry), show)
 
     # Sync
 
@@ -922,7 +974,9 @@ class Window(QWidget):
             self.reread_all()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        """Save the choices and the window's size."""
+        """Save the choices, any note still being written, and the window's size."""
+        for section in self._sections.values():
+            section.finish_note()
         self._saver.stop()
         self._save()
         QSettings().setValue("window", self.saveGeometry())

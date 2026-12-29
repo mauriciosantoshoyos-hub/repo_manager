@@ -6,7 +6,7 @@ How many repos have each light, worst first.
 Smaller, normal and larger text. The app remembers it.
 # Light or dark {#look}
 Switches between the light and dark look.
-# Logs {#logs}
+# App logs {#logs}
 Opens the app's log folder, or saves a file with details to send when you report a problem.
 # Folder {#folder}
 The folder that was searched for repos.
@@ -38,6 +38,13 @@ The branch that Sync works on. "Checked out" is the one whose files are in your 
 Who wins when you and a remote changed the same part of a file. The winner's whole file is kept.
 # Sync this repo {#sync-one}
 Syncs only this repo, with its ticked remotes, even if the repo itself isn't ticked.
+# Note {#note}
+Your own words about the repo, such as what to do next. Click it to write or change one. Only you can
+see it.
+# Status button {#show-status}
+Opens a window with every changed file, what changed in it, and the commits not shared yet.
+# Log button {#show-log}
+Opens a window with the commits on this branch, and what each one changed.
 # Status {#status}
 What the light means for this repo, in words.
 # Last commit {#commit}

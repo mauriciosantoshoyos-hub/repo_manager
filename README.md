@@ -73,6 +73,12 @@ Each remote shows its kind of server: GH GitHub, GT Gitea, FJ Forgejo, GL GitLab
 a plain server or folder. To use pictures of your own, save them in
 `~/.config/repo-manager/icons/` as `github.png`, `gitea.png` and so on.
 
+## Status, Log and notes
+
+**Status** and **Log** beside each repo show its changed files and its commits, with what changed in
+each. A note beside a repo's name is for you: it stays in the settings file on this computer and is
+never pushed.
+
 ## Changing remotes
 
 "Add remote" and "Edit" change the repo's own git settings right away. A login saved inside an

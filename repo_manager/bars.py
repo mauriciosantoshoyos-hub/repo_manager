@@ -62,7 +62,7 @@ class TopBar(QFrame):
         self._tally_row.setSpacing(6)
         self.look = _button("", "", quiet=True)
         self.logs = QToolButton()
-        self.logs.setText("Logs")
+        self.logs.setText("App logs")
         self.logs.setProperty("quiet", True)
         self.logs.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         sizes = (

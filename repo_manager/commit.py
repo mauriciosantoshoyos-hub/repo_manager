@@ -58,7 +58,7 @@ class Change:
     """One file that differs from the last commit.
 
     verb says what happened to it. waiting is False when the user already staged all of it.
-    unsettled marks a file that still has a conflict in it.
+    unsettled marks a file that still has a conflict in it. old is a renamed file's old name.
     """
 
     path: str
@@ -66,16 +66,17 @@ class Change:
     verb: str
     waiting: bool
     unsettled: bool = False
+    old: str = ""
 
 
-def _change(code: str, path: str) -> Change:
+def _change(code: str, path: str, old: str) -> Change:
     """Return the change behind git's two-letter code."""
     if code in _UNSETTLED:
         return Change(path, Kind.MODIFIED, "update", True, unsettled=True)
     if code == "??" or "A" in code:
         return Change(path, Kind.NEW, "add", code[1] != " ")
     verb = "delete" if "D" in code else "rename" if code[0] in "RC" else "update"
-    return Change(path, Kind.MODIFIED, verb, code[1] != " ")
+    return Change(path, Kind.MODIFIED, verb, code[1] != " ", old=old)
 
 
 def parse_changes(text: str) -> tuple[Change, ...]:
@@ -85,9 +86,10 @@ def parse_changes(text: str) -> tuple[Change, ...]:
     index = 0
     while index < len(fields):
         code, path = fields[index][:2], fields[index][3:]
-        found.append(_change(code, path))
         # A rename or copy is followed by one more field holding its old name.
-        index += 2 if code[0] in "RC" or code[1] in "RC" else 1
+        renamed = code[0] in "RC" or code[1] in "RC"
+        found.append(_change(code, path, fields[index + 1] if renamed else ""))
+        index += 2 if renamed else 1
     return tuple(found)
 
 
@@ -152,7 +154,7 @@ def _uses_lfs(git: Git, repo: Path, path: str) -> bool:
     return answer.split("\0")[2:3] == ["lfs"]
 
 
-def _changes(git: Git, repo: Path) -> tuple[Change, ...] | GitFail:
+def read_changes(git: Git, repo: Path) -> tuple[Change, ...] | GitFail:
     """Return every changed file by itself, not whole new folders."""
     status = git(repo, ["status", "--porcelain", "-z", "--untracked-files=all"])
     return failure("commit", status) if status.code != 0 else parse_changes(status.out)
@@ -169,7 +171,7 @@ def commit_all(git: Git, repo: Path) -> tuple[Change, ...] | GitFail:
         What was committed; nothing when there was nothing to do. A "held" failure means that a
         file needs the user's decision, and nothing was committed.
     """
-    changes = _changes(git, repo)
+    changes = read_changes(git, repo)
     if isinstance(changes, GitFail) or not changes:
         return changes
     held = _held_back(git, repo, changes)
@@ -187,7 +189,7 @@ def commit_all(git: Git, repo: Path) -> tuple[Change, ...] | GitFail:
         done = git(repo, args, stdin=commit_message(changes), timeout=HOOK_TIMEOUT)
         if done.code != 0:
             return failure("commit", done)
-    left = _changes(git, repo)
+    left = read_changes(git, repo)
     if isinstance(left, GitFail):
         return left
     if left:
